@@ -1415,6 +1415,40 @@ def _check_versioning(oa: Analysis, na: Analysis, findings: list) -> None:
                     expected=expected))
 
 
+def _reversion_status(na, base, base_values, base_version, reversion_of: dict):
+    """Whether the new version is a checked reversion, for the period step.
+
+    None when it declares no reverts:, "restores ..." when it is a checked reversion,
+    and "not: <why>" otherwise.
+    """
+    if na.reverts is None:
+        return None
+    if base_values is None:
+        return ("not: the version it reverts to is not given" if base is None
+                else "not: the base version is not the version it reverts to")
+    count = {k: sum(1 for v in reversion_of.values() if v == k)
+             for k in ("reverted", "bad", "other", "unchecked")}
+
+    def n(k, one, many):
+        return f"{count[k]} " + (one if count[k] == 1 else many)
+
+    why = []
+    if count["other"]:
+        why.append(n("other", "changed parameter does not", "changed parameters do not")
+                   + f" restore the value of version {base_version}")
+    if count["bad"]:
+        why.append(n("bad", f"parameter restores the value of version {base_version} but is",
+                     f"parameters restore the value of version {base_version} but are")
+                   + " outside the declaration")
+    if count["unchecked"]:
+        why.append(n("unchecked", "parameter", "parameters") + " cannot be checked")
+    if why:
+        return "not: " + " and ".join(why)
+    if not count["reverted"]:
+        return f"not: no parameter value of version {base_version} is restored"
+    return f"restores {n('reverted', 'parameter value', 'parameter values')}"
+
+
 def _check_period_step(oa: Analysis, na: Analysis, findings: list,
                        reversion: Optional[str]) -> None:
     """The period step of the old version's ``versioning:`` for the new version.
@@ -1485,8 +1519,9 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
     least one of them) is not held to ``period_step``: it only has to take
     effect after the old version, and an earlier period than the step is
     noted (info ``period_step_reverted``). A version that declares
-    ``reverts:`` without being a checked reversion (no ``base``, or a
-    changed parameter that does not restore its value in the base, or no
+    ``reverts:`` without being a checked reversion (no ``base``, a changed
+    parameter that does not restore its value in the base, a restored value
+    outside the declaration, a parameter that cannot be checked, or no
     restored value) is held to ``period_step``, and ``period_too_soon``
     says why. What cannot be
     checked (an old version that does not have the form of the scheme, or
@@ -1575,8 +1610,10 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
     params_out = []
     subs: list = []      # (parameter id, path, old literal, new literal)
     touched: dict = {}   # contract id -> [parameter ids]
-    n_reverted = 0       # changed parameters that restore their value in the base
-    n_other = 0          # every other changed parameter
+    # How each changed parameter stands towards the version it reverts to:
+    # "reverted" (restores its value there), "bad" (restores it but is outside the
+    # declaration), "other" (does not restore it), "unchecked" (cannot be checked).
+    reversion_of: dict = {}
     for pid, p in old_params.items():
         q = new_params.get(pid)
         entry = {"id": pid, "layer": p.layer, "decided_by": p.authority.text(),
@@ -1588,6 +1625,7 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
                 "error", "parameter_not_declared",
                 f"parameter '{pid}' of the old version is not declared in the new one; "
                 f"its change cannot be checked", parameter=pid))
+            reversion_of[pid] = "unchecked"
             continue
         if p.comparable() != q.comparable():
             changed = [k for k, v in p.comparable().items() if q.comparable()[k] != v]
@@ -1597,13 +1635,15 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
                 f"of what is amendable is not itself covered by the declaration",
                 parameter=pid))
         if p.value is None or q.value is None:
+            if (p.value is None) != (q.value is None):
+                reversion_of[pid] = "unchecked"
             continue
         entry["new"] = q.value.text()
         if p.value == q.value:
             continue
         entry["changed"] = True
         if p.value.kind != q.value.kind:
-            n_other += 1
+            reversion_of[pid] = "other"
             findings.append(_finding(
                 "error", "kind_changed",
                 f"parameter '{pid}': {p.value.text()} → {q.value.text()} changes a "
@@ -1628,10 +1668,7 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
         if too_far and not reverted:
             bad.append(f"moves by {Quantity(p.value.kind, abs(delta)).text()}, more than "
                        f"{n} step{'s' if n > 1 else ''} of {p.step.text()}")
-        if reverted and not bad:
-            n_reverted += 1
-        else:
-            n_other += 1
+        reversion_of[pid] = ("other" if not reverted else "bad" if bad else "reverted")
         if bad:
             findings.append(_finding("error", "outside_amendability",
                                      f"{what}: {'; '.join(bad)}", parameter=pid))
@@ -1656,6 +1693,7 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
                     f"parameter '{pid}': {label} holds {p.value.text()} {n_occ} times; the "
                     f"change of the other occurrences is not explained by it",
                     parameter=pid, location=label))
+                reversion_of[pid] = "unchecked"
             labels = _labels(o_sos, path)
             cid = _contract_of(labels)
             if cid is not None:
@@ -1675,23 +1713,6 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
             findings.append(_finding("warning", "amendability_changed",
                                      "amendment.layers changes"))
 
-    # The period step: only a checked reversion, one whose every changed parameter
-    # restores its value in the version it reverts to, is not held to it.
-    if na.reverts is None:
-        reversion = None
-    elif base_values is None:
-        reversion = ("not: the version it reverts to is not given" if base is None
-                     else "not: the base version is not the version it reverts to")
-    elif n_other:
-        reversion = (f"not: {n_other} changed parameter{'s' if n_other > 1 else ''} "
-                     f"{'do' if n_other > 1 else 'does'} not restore the value of "
-                     f"version {base_version}")
-    elif not n_reverted:
-        reversion = f"not: no parameter value of version {base_version} is restored"
-    else:
-        reversion = f"restores {n_reverted} parameter value{'s' if n_reverted > 1 else ''}"
-    _check_period_step(oa, na, findings, reversion)
-
     # Apply every change at once, from the old tree as it is written.
     norm_old, clashes = _substitute(norm_old, subs)
     for a, b, label in clashes:
@@ -1699,6 +1720,12 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
             "error", "ambiguous_location",
             f"parameters '{a}' and '{b}' have the same old value at {label} and change it "
             f"differently; the change cannot be attributed", location=label))
+        reversion_of[a] = reversion_of[b] = "unchecked"
+
+    # The period step: only a checked reversion, one whose every changed parameter
+    # restores its value in the version it reverts to, is not held to it.
+    _check_period_step(oa, na, findings, _reversion_status(na, base, base_values,
+                                                           base_version, reversion_of))
 
     # Every other change
     norm_new = normalize(n_sos)
