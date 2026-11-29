@@ -891,6 +891,32 @@ class TestVersioning:
         new = _versioning(_version(_hold(V2, "180s"), "2.4", "2.3", 8, reverts="2"), DOTTED)
         assert "period_too_soon" not in kinds(diff_base(old, new, BASE_V2, tmp_path))
 
+    def test_a_reversion_with_an_error_in_a_parameter_keeps_the_period_step(self, tmp_path):
+        old = _versioning(V2_3, DOTTED)                      # 240s at period 5
+        reverted = _versioning(_version(_hold(V2, "120s"), "2.4", "2.3", 6, reverts="2"),
+                               DOTTED)
+        assert "period_step_reverted" in kinds(diff_base(old, reverted, BASE_V2, tmp_path),
+                                               "info")
+        # A parameter of the old version left out of the new declaration cannot be
+        # checked, so the version is not a checked reversion.
+        undeclared = edit(reverted, (
+            "      - id: block_k                   # robots waiting behind it before eviction\n"
+            "        layer: rule\n        value: 2\n        min: 1\n        max: 4\n"
+            "        step: 1\n        decision: D1\n"
+            "        at: [contracts.ROAD_USE.monitors.blocking_guard.rule]\n", ""),
+            ("ROBOT.blocking >= 2", "ROBOT.blocking >= 4"))
+        r = diff_base(old, undeclared, BASE_V2, tmp_path)
+        assert "parameter_not_declared" in kinds(r) and "period_too_soon" in kinds(r)
+        assert "period_step_reverted" not in kinds(r, "info")
+        assert has(r["errors"], "1 parameter cannot be checked, so period_step applies")
+        # A value that restores the base but is outside the old declaration.
+        below_min = old.replace("        min: 60s\n", "        min: 180s\n", 1)
+        r = diff_base(below_min, reverted, BASE_V2, tmp_path)
+        assert "outside_amendability" in kinds(r) and "period_too_soon" in kinds(r)
+        assert has(r["errors"], "1 parameter restores the value of version 2 but is "
+                                "outside the declaration, so period_step applies")
+        assert not has(r["errors"], "does not restore")
+
     def test_dropping_or_changing_is_a_warning(self, tmp_path):
         old = _versioning(_version(V2, "2.3", "2.2", 5), DOTTED)
         dropped = _version(V2, "2.4", "2.3", 8)

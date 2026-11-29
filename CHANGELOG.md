@@ -6,6 +6,22 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.48] — 2026-11-29
+
+### Fixed
+
+- Amendment extension (Appendix K): a reversion with a parameter that cannot
+  be checked is no longer exempt from `versioning.period_step`. In 0.3.47 a
+  parameter of the old version left out of the new declaration, a parameter
+  whose value is given on one side only, and a parameter whose change has an
+  ambiguous location were not counted, so a version could get
+  `period_step_reverted` while one of its changes was unchecked. Such a
+  version is now held to `period_step`, and `period_too_soon` says that the
+  parameter cannot be checked.
+- `period_too_soon` no longer says that a parameter does not restore the
+  value of the version it reverts to when it does restore it but is outside
+  the declaration (for example below `min`); it now says so.
+
 ## [0.3.47] — 2026-11-29
 
 ### Fixed
