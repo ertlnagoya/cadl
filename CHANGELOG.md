@@ -6,6 +6,23 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.49] — 2026-11-29
+
+### Fixed
+
+- Amendment extension (Appendix K): `cadl amend-diff` reports again two
+  parameters that change the same old value at the same place differently
+  (error `ambiguous_location`, "the change cannot be attributed"). Since
+  0.3.32 the clashes were collected before the substitution that finds
+  them, so none was ever reported. The location is now given by the labels
+  of its items (`contracts.ROAD_USE.lifecycle.transitions.release.deadline`)
+  as elsewhere, not by list indices. Such a reversion is held to
+  `versioning.period_step`, as 0.3.48 intended.
+- `period_too_soon` gives every reason for a reversion that is not checked:
+  a parameter whose change is ambiguous and does not restore the value of
+  the version it reverts to is reported as both, where 0.3.48 said only
+  that it cannot be checked.
+
 ## [0.3.48] — 2026-11-29
 
 ### Fixed
@@ -13,8 +30,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - Amendment extension (Appendix K): a reversion with a parameter that cannot
   be checked is no longer exempt from `versioning.period_step`. In 0.3.47 a
   parameter of the old version left out of the new declaration, a parameter
-  whose value is given on one side only, and a parameter whose change has an
-  ambiguous location were not counted, so a version could get
+  whose value is given on one side only were not counted, and a parameter
+  whose change has an ambiguous location was counted as restored, so a
+  version could get
   `period_step_reverted` while one of its changes was unchecked. Such a
   version is now held to `period_step`, and `period_too_soon` says that the
   parameter cannot be checked.

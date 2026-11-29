@@ -282,8 +282,8 @@ def _is_actor_ref(node) -> bool:
 def _substitute(tree, subs: list):
     """Replace, in one pass over the old tree, the old literal of each
     changed parameter by its new literal below each of its paths. Returns
-    the new tree and the clashes: two parameters that map the same old
-    literal at the same place to different new literals. The index of an
+    the new tree and the clashes, (parameter, parameter, path): two parameters
+    that map the same old literal at the same place to different new literals. The index of an
     actor reference is never replaced."""
     clashes: list = []
     by_path: dict = {}
@@ -299,7 +299,7 @@ def _substitute(tree, subs: list):
             for pid, old, new in here:
                 prev = active.get(old)
                 if prev is not None and prev[1] != new:
-                    clashes.append((prev[0], pid, ".".join(str(x) for x in path)))
+                    clashes.append((prev[0], pid, path))
                 active[old] = (pid, new)
         if not active and path not in prefixes:
             return node
@@ -316,13 +316,15 @@ def _substitute(tree, subs: list):
             return tuple(walk(v, path + ("~",), active) for v in node)
         return node
 
+    # walk() finds the clashes, so it runs before they are collected.
+    new_tree = walk(tree, (), {})
     seen = set()
     uniq = []
     for c in clashes:
         if c not in seen:
             seen.add(c)
             uniq.append(c)
-    return walk(tree, (), {}), uniq
+    return new_tree, uniq
 
 
 # Lists whose order the semantics use: the norms of a contract (processed in
@@ -1415,7 +1417,8 @@ def _check_versioning(oa: Analysis, na: Analysis, findings: list) -> None:
                     expected=expected))
 
 
-def _reversion_status(na, base, base_values, base_version, reversion_of: dict):
+def _reversion_status(na, base, base_values, base_version, reversion_of: dict,
+                      unchecked: set):
     """Whether the new version is a checked reversion, for the period step.
 
     None when it declares no reverts:, "restores ..." when it is a checked reversion,
@@ -1426,8 +1429,10 @@ def _reversion_status(na, base, base_values, base_version, reversion_of: dict):
     if base_values is None:
         return ("not: the version it reverts to is not given" if base is None
                 else "not: the base version is not the version it reverts to")
-    count = {k: sum(1 for v in reversion_of.values() if v == k)
-             for k in ("reverted", "bad", "other", "unchecked")}
+    count = {k: sum(1 for pid, v in reversion_of.items()
+                    if v == k and (k != "reverted" or pid not in unchecked))
+             for k in ("reverted", "bad", "other")}
+    count["unchecked"] = len(unchecked)
 
     def n(k, one, many):
         return f"{count[k]} " + (one if count[k] == 1 else many)
@@ -1612,8 +1617,10 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
     touched: dict = {}   # contract id -> [parameter ids]
     # How each changed parameter stands towards the version it reverts to:
     # "reverted" (restores its value there), "bad" (restores it but is outside the
-    # declaration), "other" (does not restore it), "unchecked" (cannot be checked).
+    # declaration) or "other" (does not restore it); and the parameters whose
+    # change cannot be checked (whatever their value does).
     reversion_of: dict = {}
+    unchecked: set = set()
     for pid, p in old_params.items():
         q = new_params.get(pid)
         entry = {"id": pid, "layer": p.layer, "decided_by": p.authority.text(),
@@ -1625,7 +1632,7 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
                 "error", "parameter_not_declared",
                 f"parameter '{pid}' of the old version is not declared in the new one; "
                 f"its change cannot be checked", parameter=pid))
-            reversion_of[pid] = "unchecked"
+            unchecked.add(pid)
             continue
         if p.comparable() != q.comparable():
             changed = [k for k, v in p.comparable().items() if q.comparable()[k] != v]
@@ -1636,7 +1643,7 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
                 parameter=pid))
         if p.value is None or q.value is None:
             if (p.value is None) != (q.value is None):
-                reversion_of[pid] = "unchecked"
+                unchecked.add(pid)
             continue
         entry["new"] = q.value.text()
         if p.value == q.value:
@@ -1693,7 +1700,7 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
                     f"parameter '{pid}': {label} holds {p.value.text()} {n_occ} times; the "
                     f"change of the other occurrences is not explained by it",
                     parameter=pid, location=label))
-                reversion_of[pid] = "unchecked"
+                unchecked.add(pid)
             labels = _labels(o_sos, path)
             cid = _contract_of(labels)
             if cid is not None:
@@ -1715,17 +1722,19 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
 
     # Apply every change at once, from the old tree as it is written.
     norm_old, clashes = _substitute(norm_old, subs)
-    for a, b, label in clashes:
+    for a, b, path in clashes:
+        label = ".".join(str(x) for x in _labels(o_sos, path))
         findings.append(_finding(
             "error", "ambiguous_location",
             f"parameters '{a}' and '{b}' have the same old value at {label} and change it "
             f"differently; the change cannot be attributed", location=label))
-        reversion_of[a] = reversion_of[b] = "unchecked"
+        unchecked.update((a, b))
 
     # The period step: only a checked reversion, one whose every changed parameter
     # restores its value in the version it reverts to, is not held to it.
     _check_period_step(oa, na, findings, _reversion_status(na, base, base_values,
-                                                           base_version, reversion_of))
+                                                           base_version, reversion_of,
+                                                           unchecked))
 
     # Every other change
     norm_new = normalize(n_sos)
