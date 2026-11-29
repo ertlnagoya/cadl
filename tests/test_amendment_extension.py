@@ -870,6 +870,27 @@ class TestVersioning:
         r = diff_base(old, bad, BASE_V2, tmp_path)
         assert kinds(r) == {"version_not_next"}
 
+    def test_only_a_checked_reversion_skips_the_period_step(self, tmp_path):
+        old = _versioning(V2_3, DOTTED)                      # 240s at period 5
+        # Declaring reverts: does not lift the period step by itself: a value that
+        # is not the base's (180s, 300s), no change at all, or no --base.
+        for value, base in (("180s", BASE_V2), ("300s", BASE_V2), ("240s", BASE_V2),
+                            ("120s", None)):
+            new = _versioning(_version(_hold(V2, value), "2.4", "2.3", 6, reverts="2"), DOTTED)
+            r = diff_base(old, new, base, tmp_path)
+            assert not r["ok"] and "period_too_soon" in kinds(r), (value, base)
+            assert "period_step_reverted" not in kinds(r, "info")
+            assert has(r["errors"], "declares reverts: '2'", "so period_step applies")
+        r = diff_base(old, _versioning(_version(_hold(V2, "180s"), "2.4", "2.3", 6,
+                                                reverts="2"), DOTTED), BASE_V2, tmp_path)
+        assert has(r["errors"], "1 changed parameter does not restore the value of version 2")
+        r = diff_base(old, _versioning(_version(_hold(V2, "120s"), "2.4", "2.3", 6,
+                                                reverts="2"), DOTTED), None, tmp_path)
+        assert has(r["errors"], "the version it reverts to is not given")
+        # Held to the step, the same versions are fine from period 8.
+        new = _versioning(_version(_hold(V2, "180s"), "2.4", "2.3", 8, reverts="2"), DOTTED)
+        assert "period_too_soon" not in kinds(diff_base(old, new, BASE_V2, tmp_path))
+
     def test_dropping_or_changing_is_a_warning(self, tmp_path):
         old = _versioning(_version(V2, "2.3", "2.2", 5), DOTTED)
         dropped = _version(V2, "2.4", "2.3", 8)

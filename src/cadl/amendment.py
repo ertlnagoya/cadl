@@ -1378,7 +1378,8 @@ def _contract_of(path: list) -> Optional[str]:
 
 
 def _check_versioning(oa: Analysis, na: Analysis, findings: list) -> None:
-    """The rules of the old version's ``versioning:`` for the new version."""
+    """The numbering rule of the old version's ``versioning:`` for the new version
+    (the period step is :func:`_check_period_step`)."""
     vo = oa.versioning or {}
     vn = na.versioning or {}
     if oa.versioning is not None or na.versioning is not None:
@@ -1412,30 +1413,46 @@ def _check_versioning(oa: Analysis, na: Analysis, findings: list) -> None:
                     f"the new version is '{na.version}', but under the scheme {scheme} of "
                     f"the old version the next version of '{oa.version}' is '{expected}'",
                     expected=expected))
-    step = vo.get("period_step")
-    if step is not None:
-        po = (oa.effective or {}).get("period")
-        pn = (na.effective or {}).get("period")
-        if po is None or pn is None:
+
+
+def _check_period_step(oa: Analysis, na: Analysis, findings: list,
+                       reversion: Optional[str]) -> None:
+    """The period step of the old version's ``versioning:`` for the new version.
+
+    ``reversion`` is None when the new version is held to the period step, and
+    otherwise says why it is not (a checked reversion), or, for a version that
+    declares ``reverts:`` but is not a checked reversion, starts with "not:"
+    and says why the period step still applies."""
+    step = (oa.versioning or {}).get("period_step")
+    if step is None:
+        return
+    po = (oa.effective or {}).get("period")
+    pn = (na.effective or {}).get("period")
+    if po is None or pn is None:
+        which = ("the old and the new" if po is None and pn is None
+                 else "the old" if po is None else "the new")
+        findings.append(_finding(
+            "warning", "versioning_unchecked",
+            f"period_step {step} is not checked: the effective time of {which} "
+            f"version is not a period"))
+    elif reversion is not None and not reversion.startswith("not:"):
+        # A checked reversion is not held to period_step: it may take effect from
+        # the next period, so that a change found unsafe can be withdrawn in time.
+        # (A period not after the old one is already effective_not_later.)
+        if po < pn < po + step:
             findings.append(_finding(
-                "warning", "versioning_unchecked",
-                f"period_step {step} is not checked: the effective time of "
-                f"{'the old' if po is None else 'the new'} version is not a period"))
-        elif na.reverts is not None:
-            # A reversion is not held to period_step: it may take effect from the
-            # next period, so that a change found unsafe can be withdrawn in time.
-            # (A period not after the old one is already effective_not_later.)
-            if po < pn < po + step:
-                findings.append(_finding(
-                    "info", "period_step_reverted",
-                    f"the new version reverts to version '{na.reverts}'; period_step {step} "
-                    f"does not apply to a reversion (period {pn}, the old version's period {po})"))
-        elif pn < po + step:
-            findings.append(_finding(
-                "error", "period_too_soon",
-                f"the new version takes effect at period {pn}, but period_step {step} of "
-                f"the old version needs period {po + step} or later (period {po} + {step})",
-                expected=po + step))
+                "info", "period_step_reverted",
+                f"the new version reverts to version '{na.reverts}'; period_step {step} "
+                f"does not apply to a reversion (period {pn}, the old version's period {po})"))
+    elif pn < po + step:
+        why = (f"; the new version declares reverts: '{na.reverts}', but "
+               f"{reversion[4:].strip()}, so period_step applies"
+               if reversion is not None else "")
+        findings.append(_finding(
+            "error", "period_too_soon",
+            f"the new version takes effect at period {pn}, but period_step {step} of "
+            f"the old version needs period {po + step} or later (period {po} + {step}){why}",
+            expected=po + step))
 
 
 def diff_versions(old: SoSDefinition, new: SoSDefinition,
@@ -1460,10 +1477,18 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
     and every change is checked as usual.
 
     When the old version declares ``versioning:``, the new version follows
-    it (a reversion too, since it is a new version): its ``sos.version``
-    must be :func:`next_version` of the old one under ``scheme`` (error
-    ``version_not_next``), and its effective period at least the old one
-    plus ``period_step`` (error ``period_too_soon``). What cannot be
+    it: its ``sos.version`` must be :func:`next_version` of the old one
+    under ``scheme`` (error ``version_not_next``; a reversion too, since it
+    is a new version), and its effective period at least the old one plus
+    ``period_step`` (error ``period_too_soon``). A checked reversion (with
+    ``base``, every changed parameter restoring its value in the base, at
+    least one of them) is not held to ``period_step``: it only has to take
+    effect after the old version, and an earlier period than the step is
+    noted (info ``period_step_reverted``). A version that declares
+    ``reverts:`` without being a checked reversion (no ``base``, or a
+    changed parameter that does not restore its value in the base, or no
+    restored value) is held to ``period_step``, and ``period_too_soon``
+    says why. What cannot be
     checked (an old version that does not have the form of the scheme, or
     an effective time that is not a period on both sides) is a warning
     ``versioning_unchecked``. A ``versioning:`` that the new version drops,
@@ -1550,6 +1575,8 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
     params_out = []
     subs: list = []      # (parameter id, path, old literal, new literal)
     touched: dict = {}   # contract id -> [parameter ids]
+    n_reverted = 0       # changed parameters that restore their value in the base
+    n_other = 0          # every other changed parameter
     for pid, p in old_params.items():
         q = new_params.get(pid)
         entry = {"id": pid, "layer": p.layer, "decided_by": p.authority.text(),
@@ -1576,6 +1603,7 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
             continue
         entry["changed"] = True
         if p.value.kind != q.value.kind:
+            n_other += 1
             findings.append(_finding(
                 "error", "kind_changed",
                 f"parameter '{pid}': {p.value.text()} → {q.value.text()} changes a "
@@ -1600,6 +1628,10 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
         if too_far and not reverted:
             bad.append(f"moves by {Quantity(p.value.kind, abs(delta)).text()}, more than "
                        f"{n} step{'s' if n > 1 else ''} of {p.step.text()}")
+        if reverted and not bad:
+            n_reverted += 1
+        else:
+            n_other += 1
         if bad:
             findings.append(_finding("error", "outside_amendability",
                                      f"{what}: {'; '.join(bad)}", parameter=pid))
@@ -1642,6 +1674,23 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
         if ol != nl:
             findings.append(_finding("warning", "amendability_changed",
                                      "amendment.layers changes"))
+
+    # The period step: only a checked reversion, one whose every changed parameter
+    # restores its value in the version it reverts to, is not held to it.
+    if na.reverts is None:
+        reversion = None
+    elif base_values is None:
+        reversion = ("not: the version it reverts to is not given" if base is None
+                     else "not: the base version is not the version it reverts to")
+    elif n_other:
+        reversion = (f"not: {n_other} changed parameter{'s' if n_other > 1 else ''} "
+                     f"{'do' if n_other > 1 else 'does'} not restore the value of "
+                     f"version {base_version}")
+    elif not n_reverted:
+        reversion = f"not: no parameter value of version {base_version} is restored"
+    else:
+        reversion = f"restores {n_reverted} parameter value{'s' if n_reverted > 1 else ''}"
+    _check_period_step(oa, na, findings, reversion)
 
     # Apply every change at once, from the old tree as it is written.
     norm_old, clashes = _substitute(norm_old, subs)
