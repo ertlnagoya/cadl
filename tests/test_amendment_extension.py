@@ -917,6 +917,39 @@ class TestVersioning:
                                 "outside the declaration, so period_step applies")
         assert not has(r["errors"], "does not restore")
 
+    def test_a_clash_is_found_and_keeps_the_period_step(self, tmp_path):
+        # 'wide' covers the whole contract, so the deadline of hold_limit (240s) is
+        # also a place of 'wide' (240s); the two change it differently.
+        wide = ("      - id: block_k ",
+                "      - id: wide\n        layer: rule\n        value: VALUE\n"
+                "        min: 1s\n        max: 300s\n        step: 1s\n"
+                "        at: [contracts.ROAD_USE]\n      - id: block_k ")
+
+        def add(text, value):
+            return edit(text, (wide[0], wide[1].replace("VALUE", value)))
+        old = add(_versioning(V2_3, DOTTED), "240s")
+        new = add(_versioning(_version(_hold(V2, "120s"), "2.4", "2.3", 6, reverts="2"),
+                              DOTTED), "1000ms")
+        r = diff_base(old, new, add(BASE_V2, "1000ms"), tmp_path)
+        assert has(r["errors"], "parameters 'wide' and 'hold_limit' have the same old value at "
+                                "contracts.ROAD_USE.lifecycle.transitions.release.deadline")
+        assert "period_too_soon" in kinds(r) and "period_step_reverted" not in kinds(r, "info")
+        assert has(r["errors"], "2 parameters cannot be checked, so period_step applies")
+
+    def test_an_ambiguous_change_gives_every_reason(self, tmp_path):
+        def rule(text, expr, value):
+            return edit(text, ('"ROBOT.blocking >= 2 AND', f'"{expr} AND'),
+                        ("        value: 2\n        min: 1\n        max: 4",
+                         f"        value: {value}\n        min: 1\n        max: 4"))
+        old = rule(_versioning(V2_3, DOTTED), "ROBOT.blocking >= 3 AND ROBOT.load <= 3", 3)
+        new = rule(_versioning(_version(_hold(V2, "120s"), "2.4", "2.3", 6, reverts="2"),
+                               DOTTED), "ROBOT.blocking >= 4 AND ROBOT.load <= 4", 4)
+        base = rule(BASE_V2, "ROBOT.blocking >= 2 AND ROBOT.load <= 3", 2)
+        r = diff_base(old, new, base, tmp_path)
+        assert "ambiguous_location" in kinds(r) and "period_too_soon" in kinds(r)
+        assert has(r["errors"], "1 changed parameter does not restore the value of version 2 "
+                                "and 1 parameter cannot be checked, so period_step applies")
+
     def test_dropping_or_changing_is_a_warning(self, tmp_path):
         old = _versioning(_version(V2, "2.3", "2.2", 5), DOTTED)
         dropped = _version(V2, "2.4", "2.3", 8)
