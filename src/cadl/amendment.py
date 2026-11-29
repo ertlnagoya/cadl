@@ -282,9 +282,11 @@ def _is_actor_ref(node) -> bool:
 def _substitute(tree, subs: list):
     """Replace, in one pass over the old tree, the old literal of each
     changed parameter by its new literal below each of its paths. Returns
-    the new tree and the clashes, (parameter, parameter, path): two parameters
-    that map the same old literal at the same place to different new literals. The index of an
-    actor reference is never replaced."""
+    the new tree and the clashes, (parameter, parameter, path): every two
+    parameters that map the same old literal at the same place to different
+    new literals. Where several parameters map a literal, the innermost path,
+    and on one path the last parameter, gives the new literal. The index of
+    an actor reference is never replaced."""
     clashes: list = []
     by_path: dict = {}
     for pid, path, old, new in subs:
@@ -297,14 +299,17 @@ def _substitute(tree, subs: list):
         if here:
             active = dict(active)
             for pid, old, new in here:
-                prev = active.get(old)
-                if prev is not None and prev[1] != new:
-                    clashes.append((prev[0], pid, path))
-                active[old] = (pid, new)
+                # Every parameter that maps this literal here: those of the
+                # enclosing paths and those of this path.
+                prev = active.get(old, ())
+                for q, q_new in prev:
+                    if q != pid and q_new != new:
+                        clashes.append((q, pid, path))
+                active[old] = prev + ((pid, new),)
         if not active and path not in prefixes:
             return node
         if isinstance(node, tuple) and node in active:
-            return active[node][1]
+            return active[node][-1][1]
         if _is_actor_ref(node):
             return node
         if isinstance(node, dict):
@@ -1429,29 +1434,43 @@ def _reversion_status(na, base, base_values, base_version, reversion_of: dict,
     if base_values is None:
         return ("not: the version it reverts to is not given" if base is None
                 else "not: the base version is not the version it reverts to")
-    count = {k: sum(1 for pid, v in reversion_of.items()
-                    if v == k and (k != "reverted" or pid not in unchecked))
-             for k in ("reverted", "bad", "other")}
-    count["unchecked"] = len(unchecked)
-
-    def n(k, one, many):
-        return f"{count[k]} " + (one if count[k] == 1 else many)
-
-    why = []
-    if count["other"]:
-        why.append(n("other", "changed parameter does not", "changed parameters do not")
-                   + f" restore the value of version {base_version}")
-    if count["bad"]:
-        why.append(n("bad", f"parameter restores the value of version {base_version} but is",
-                     f"parameters restore the value of version {base_version} but are")
-                   + " outside the declaration")
-    if count["unchecked"]:
-        why.append(n("unchecked", "parameter", "parameters") + " cannot be checked")
-    if why:
-        return "not: " + " and ".join(why)
-    if not count["reverted"]:
+    # What keeps each parameter from being a checked reversion, so that every
+    # parameter is named once, with all its reasons.
+    reasons: dict = {}
+    for pid, status in reversion_of.items():
+        if status in ("other", "bad"):
+            reasons.setdefault(pid, []).append(status)
+    for pid in unchecked:
+        reasons.setdefault(pid, []).append("unchecked")
+    n_reverted = sum(1 for pid, status in reversion_of.items()
+                     if status == "reverted" and pid not in reasons)
+    if reasons:
+        groups: dict = {}
+        for pid, why in reasons.items():
+            groups.setdefault(tuple(why), []).append(pid)
+        parts = []
+        for why, pids in sorted(groups.items(),
+                                key=lambda g: ("other" not in g[0], "bad" not in g[0],
+                                               g[1])):
+            many = len(pids) > 1
+            said = []
+            if "other" in why:
+                said.append(f"{'do' if many else 'does'} not restore the value of "
+                            f"version {base_version}")
+            if "bad" in why:
+                said.append(f"{'restore' if many else 'restores'} the value of version "
+                            f"{base_version} but {'are' if many else 'is'} outside the "
+                            f"declaration")
+            if "unchecked" in why:
+                said.append("cannot be checked")
+            names = ", ".join(f"'{pid}'" for pid in sorted(pids))
+            parts.append(f"{len(pids)} parameter{'s' if many else ''} ({names}) "
+                         + " and ".join(said))
+        return "not: " + (parts[0] if len(parts) == 1
+                          else ", ".join(parts[:-1]) + ", and " + parts[-1])
+    if not n_reverted:
         return f"not: no parameter value of version {base_version} is restored"
-    return f"restores {n('reverted', 'parameter value', 'parameter values')}"
+    return (f"restores {n_reverted} parameter value{'s' if n_reverted > 1 else ''}")
 
 
 def _check_period_step(oa: Analysis, na: Analysis, findings: list,
@@ -1722,12 +1741,21 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
 
     # Apply every change at once, from the old tree as it is written.
     norm_old, clashes = _substitute(norm_old, subs)
+    # One finding for each two parameters, with every place where they clash.
+    clash_at: dict = {}
     for a, b, path in clashes:
         label = ".".join(str(x) for x in _labels(o_sos, path))
+        places = clash_at.setdefault(tuple(sorted((a, b))), [])
+        if label not in places:
+            places.append(label)
+    for (a, b), places in clash_at.items():
+        where = (places[0] if len(places) == 1
+                 else ", ".join(places[:-1]) + " and " + places[-1])
         findings.append(_finding(
             "error", "ambiguous_location",
-            f"parameters '{a}' and '{b}' have the same old value at {label} and change it "
-            f"differently; the change cannot be attributed", location=label))
+            f"parameters '{a}' and '{b}' have the same old value at {where} and change it "
+            f"differently; the change cannot be attributed",
+            location=places[0], locations=places))
         unchecked.update((a, b))
 
     # The period step: only a checked reversion, one whose every changed parameter

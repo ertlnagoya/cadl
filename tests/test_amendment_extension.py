@@ -883,7 +883,8 @@ class TestVersioning:
             assert has(r["errors"], "declares reverts: '2'", "so period_step applies")
         r = diff_base(old, _versioning(_version(_hold(V2, "180s"), "2.4", "2.3", 6,
                                                 reverts="2"), DOTTED), BASE_V2, tmp_path)
-        assert has(r["errors"], "1 changed parameter does not restore the value of version 2")
+        assert has(r["errors"], "1 parameter ('hold_limit') does not restore the value of "
+                                "version 2, so period_step applies")
         r = diff_base(old, _versioning(_version(_hold(V2, "120s"), "2.4", "2.3", 6,
                                                 reverts="2"), DOTTED), None, tmp_path)
         assert has(r["errors"], "the version it reverts to is not given")
@@ -908,13 +909,14 @@ class TestVersioning:
         r = diff_base(old, undeclared, BASE_V2, tmp_path)
         assert "parameter_not_declared" in kinds(r) and "period_too_soon" in kinds(r)
         assert "period_step_reverted" not in kinds(r, "info")
-        assert has(r["errors"], "1 parameter cannot be checked, so period_step applies")
+        assert has(r["errors"], "1 parameter ('block_k') cannot be checked, so period_step "
+                                "applies")
         # A value that restores the base but is outside the old declaration.
         below_min = old.replace("        min: 60s\n", "        min: 180s\n", 1)
         r = diff_base(below_min, reverted, BASE_V2, tmp_path)
         assert "outside_amendability" in kinds(r) and "period_too_soon" in kinds(r)
-        assert has(r["errors"], "1 parameter restores the value of version 2 but is "
-                                "outside the declaration, so period_step applies")
+        assert has(r["errors"], "1 parameter ('hold_limit') restores the value of version 2 "
+                                "but is outside the declaration, so period_step applies")
         assert not has(r["errors"], "does not restore")
 
     def test_a_clash_is_found_and_keeps_the_period_step(self, tmp_path):
@@ -931,10 +933,57 @@ class TestVersioning:
         new = add(_versioning(_version(_hold(V2, "120s"), "2.4", "2.3", 6, reverts="2"),
                               DOTTED), "1000ms")
         r = diff_base(old, new, add(BASE_V2, "1000ms"), tmp_path)
-        assert has(r["errors"], "parameters 'wide' and 'hold_limit' have the same old value at "
+        assert has(r["errors"], "parameters 'hold_limit' and 'wide' have the same old value at "
                                 "contracts.ROAD_USE.lifecycle.transitions.release.deadline")
         assert "period_too_soon" in kinds(r) and "period_step_reverted" not in kinds(r, "info")
-        assert has(r["errors"], "2 parameters cannot be checked, so period_step applies")
+        assert has(r["errors"], "2 parameters ('hold_limit', 'wide') cannot be checked, so "
+                                "period_step applies")
+
+    def test_a_clash_is_reported_once_for_each_two_parameters(self, tmp_path):
+        from cadl.amendment import diff_versions, load
+        # 'w' covers the whole contract DELIVERY_SLA, so the two places of
+        # dropoff_deadline (120s) are also places of 'w'; the two change it differently.
+        def add_w(text, value):
+            return edit(text, ("      - id: block_k ",
+                               f"      - id: w\n        layer: rule\n        value: {value}\n"
+                               "        min: 60s\n        max: 180s\n        step: 30s\n"
+                               "        at: [contracts.DELIVERY_SLA]\n      - id: block_k "))
+        new = edit(add_w(V2, "150s"), ('version: "2"', 'version: "3"'),
+                   ('    previous: "1"\n', '    previous: "2"\n'),
+                   ("effective: { period: 2 }", "effective: { period: 3 }"),
+                   ("deadline: 120s\n            on_violation: { transition: Late, severity: Major }"
+                    "\n          - id: dropoff",
+                    "deadline: 150s\n            on_violation: { transition: Late, severity: Major }"
+                    "\n          - id: dropoff"),
+                   ("            on: \"ROBOT[i].status == Delivered\"\n            deadline: 120s",
+                    "            on: \"ROBOT[i].status == Delivered\"\n            deadline: 90s"),
+                   ('"pickup_time <= 120s"', '"pickup_time <= 150s"'),
+                   ('"dropoff_time <= 120s"', '"dropoff_time <= 90s"'),
+                   ("      - id: pickup_deadline           # the promise to customers\n"
+                    "        layer: contract\n        value: 120s",
+                    "      - id: pickup_deadline\n        layer: contract\n        value: 150s"),
+                   ("      - id: dropoff_deadline\n        layer: contract\n        value: 120s",
+                    "      - id: dropoff_deadline\n        layer: contract\n        value: 90s"))
+        (tmp_path / "old.cadl").write_text(add_w(V2, "120s"))
+        (tmp_path / "new.cadl").write_text(new)
+        r = diff_versions(load(tmp_path / "old.cadl"), load(tmp_path / "new.cadl"))
+        clash = [f for f in r["findings"] if "cannot be attributed" in f["text"]]
+        assert len(clash) == 1, [f["text"] for f in clash]
+        assert clash[0]["locations"] == ["contracts.DELIVERY_SLA.guarantee.1",
+                                         "contracts.DELIVERY_SLA.lifecycle.transitions.dropoff"
+                                         ".deadline"]
+        assert has([clash[0]["text"]], "parameters 'dropoff_deadline' and 'w' have the same "
+                                       "old value at contracts.DELIVERY_SLA.guarantee.1 and "
+                                       "contracts.DELIVERY_SLA.lifecycle.transitions.dropoff")
+
+    def test_every_two_clashing_parameters_are_reported(self):
+        from cadl.amendment import _substitute
+        old, tree = ("L", 1), {"x": {"y": ("L", 1)}}
+        subs = [("p", ("x",), old, ("L", 2)), ("r", ("x",), old, ("L", 4)),
+                ("q", ("x", "y"), old, ("L", 3))]
+        new_tree, clashes = _substitute(tree, subs)
+        assert {tuple(sorted(c[:2])) for c in clashes} == {("p", "r"), ("p", "q"), ("q", "r")}
+        assert new_tree == {"x": {"y": ("L", 3)}}       # the innermost path gives the value
 
     def test_an_ambiguous_change_gives_every_reason(self, tmp_path):
         def rule(text, expr, value):
@@ -947,8 +996,18 @@ class TestVersioning:
         base = rule(BASE_V2, "ROBOT.blocking >= 2 AND ROBOT.load <= 3", 2)
         r = diff_base(old, new, base, tmp_path)
         assert "ambiguous_location" in kinds(r) and "period_too_soon" in kinds(r)
-        assert has(r["errors"], "1 changed parameter does not restore the value of version 2 "
-                                "and 1 parameter cannot be checked, so period_step applies")
+        # One parameter, both reasons; hold_limit is restored and not named.
+        assert has(r["errors"], "but 1 parameter ('block_k') does not restore the value of "
+                                "version 2 and cannot be checked, so period_step applies")
+        # Restored but outside the declaration, and ambiguous: still one parameter.
+        raised_min = edit(old, ("        value: 3\n        min: 1\n        max: 4",
+                                "        value: 3\n        min: 3\n        max: 4"))
+        r = diff_base(raised_min, rule(_versioning(_version(_hold(V2, "120s"), "2.4", "2.3", 6,
+                                                            reverts="2"), DOTTED),
+                                       "ROBOT.blocking >= 2 AND ROBOT.load <= 2", 2),
+                      base, tmp_path)
+        assert has(r["errors"], "1 parameter ('block_k') restores the value of version 2 but "
+                                "is outside the declaration and cannot be checked")
 
     def test_dropping_or_changing_is_a_warning(self, tmp_path):
         old = _versioning(_version(V2, "2.3", "2.2", 5), DOTTED)
