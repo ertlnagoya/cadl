@@ -6,6 +6,24 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.50] — 2026-11-30
+
+### Fixed
+
+- Amendment extension (Appendix K): `cadl amend-diff` reports two clashing
+  parameters once, with every place where they clash (the finding has
+  `locations` besides `location`), instead of once for each place. Where
+  three or more parameters map the same old value at one place, every two
+  that change it differently are reported; 0.3.49 compared each only with
+  the one before it.
+- `period_too_soon` names the parameters that keep a reversion from being
+  checked, each once with all its reasons, for example "1 parameter
+  ('block_k') does not restore the value of version 2 and cannot be
+  checked". 0.3.49 counted such a parameter under each reason, so one
+  parameter read as two.
+- The 0.3.48 and 0.3.49 entries of this changelog are reworded: no release
+  before 0.3.49 reported a clash.
+
 ## [0.3.49] — 2026-11-29
 
 ### Fixed
@@ -14,10 +32,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   parameters that change the same old value at the same place differently
   (error `ambiguous_location`, "the change cannot be attributed"). Since
   this check was added in 0.3.32, the clashes were collected before the
-  substitution that finds them, so none was ever reported. The location is now given by the labels
-  of its items (`contracts.ROAD_USE.lifecycle.transitions.release.deadline`)
-  as elsewhere, not by list indices. Such a reversion is held to
-  `versioning.period_step`, as 0.3.48 intended.
+  substitution that finds them, so none was ever reported. The location is
+  now given by the labels of its items, as elsewhere, not by list indices
+  (`contracts.ROAD_USE.lifecycle.transitions.release.deadline`). Such a
+  reversion is held to `versioning.period_step`, as 0.3.48 intended.
 - `period_too_soon` gives every reason for a reversion that is not checked:
   a parameter whose change is ambiguous and does not restore the value of
   the version it reverts to is reported as both, where 0.3.48 said only
