@@ -6,6 +6,20 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.47] — 2026-11-29
+
+### Fixed
+
+- Amendment extension (Appendix K): only a checked reversion is exempt from
+  `versioning.period_step`. Up to 0.3.46 any version that declared `reverts:`
+  skipped the period step, even without `--base`, or with changed values
+  that are not those of the version it reverts to. Now the exemption (info
+  `period_step_reverted`) needs `--base` and every changed parameter to
+  restore its value in the base (at least one); otherwise the version is
+  held to `period_step` and `period_too_soon` says why the exemption does
+  not apply. The docstring of `diff_versions`, which still said that a
+  reversion is held to the period step, is corrected.
+
 ## [0.3.46] — 2026-11-28
 
 ### Changed
