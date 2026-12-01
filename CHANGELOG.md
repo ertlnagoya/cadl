@@ -6,6 +6,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.51] — 2026-12-01
+
 ### Added
 
 - Amendment extension (Appendix K): `amendment.structure:` declares who
