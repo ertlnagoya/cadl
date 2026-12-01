@@ -6,6 +6,25 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Amendment extension (Appendix K): `amendment.structure:` declares who
+  decides a structural change, a change of the rules that no declared
+  parameter explains (a contract, norm, actor or state that is added,
+  removed or changed otherwise). It takes the keys of a layer's
+  authority (`decided_by:`, `procedure:`, `quorum:`, `voters:`).
+  When the old version declares it, `cadl amend-diff` reports such a
+  change as the warning `structural_change`, naming the authority, and
+  the changes respect the declared amendability; without it the change
+  stays the error `unexplained_change`, as before. Declared parameters
+  are still held to their range and steps. The IR addition of K.8 gets
+  the key `structure` when it is declared.
+- Decision records (Appendix L): a change with `layer: null` that names
+  no parameter of K.3 is a structural change. `cadl decisions-verify`
+  allows it when the version in force declares `amendment.structure`
+  (L-10), and checks that the decider is that authority (L-11). Without
+  the declaration it stays an L-10 error.
+
 ## [0.3.50] — 2026-11-30
 
 ### Fixed

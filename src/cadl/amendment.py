@@ -51,7 +51,7 @@ DECISION_KINDS = ("gsn", "record")
 AGGREGATES = ("mean", "median", "min", "max", "sum", "last")
 
 _BLOCK_KEYS = ("previous", "reverts", "versioning", "effective", "transitional", "decisions",
-               "layers", "parameters")
+               "layers", "structure", "parameters")
 _VERSIONING_KEYS = ("scheme", "period_step")
 VERSION_SCHEMES = ("dotted", "integer")
 _LAYER_KEYS = ("decided_by", "procedure", "quorum", "voters")
@@ -525,6 +525,8 @@ class Analysis:
     transitional: dict = field(default_factory=dict)   # contract id -> (rule, in_states)
     decisions: list = field(default_factory=list)       # dicts id, ref, kind, text
     layers: dict = field(default_factory=dict)          # name -> Authority
+    # who decides a change that no declared parameter explains (amendment.structure)
+    structure: Optional[Authority] = None
     parameters: list = field(default_factory=list)      # Parameter
     metrics: list = field(default_factory=list)         # dicts id, schedule, measure
 
@@ -679,6 +681,7 @@ class _Checker:
         self.decisions(block.get("decisions"))
         self.transitional(block.get("transitional"))
         self.layers(block.get("layers"))
+        self.structure(block.get("structure"))
         self.parameters(block.get("parameters"))
         self.metrics()
         return a
@@ -964,6 +967,22 @@ class _Checker:
                 self.err("K-6", f"{where}: decided_by: is missing")
             auth.source = f"layer {name}"
             self.a.layers[name] = auth
+
+    def structure(self, v) -> None:
+        """``amendment.structure``: the authority of a change that no declared
+        parameter explains (K.3, K.7)."""
+        if v is None:
+            return
+        where = "amendment.structure"
+        if not isinstance(v, dict):
+            self.err("K-6", f"{where} must be a mapping (an authority)")
+            return
+        self.unknown_keys(v, _LAYER_KEYS, where)
+        auth = self.authority(v, where, None)
+        if not any(v.get(k) is not None for k in _LAYER_KEYS):
+            self.err("K-6", f"{where}: decided_by: is missing")
+        auth.source = "structure"
+        self.a.structure = auth
 
     # K-7 to K-9
     def parameters(self, v) -> None:
@@ -1325,6 +1344,10 @@ def ir(sos: SoSDefinition) -> Optional[dict]:
                            "in_states": a.transitional[c][1]} for c in contracts],
         },
         "decisions": list(a.decisions),
+        **({"structure": {"decided_by": a.structure.decided_by,
+                          "procedure": a.structure.procedure, "quorum": a.structure.quorum,
+                          "voters": list(a.structure.voters)}}
+           if a.structure is not None else {}),
         "parameters": params,
         "metrics": metrics,
     }
@@ -1556,7 +1579,7 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
     oa, na = analyse(old), analyse(new)
     if not amendment_declared(old):
         # Without the declaration nothing of the old version is amendable.
-        oa.parameters, oa.layers, oa.versioning = [], {}, None
+        oa.parameters, oa.layers, oa.versioning, oa.structure = [], {}, None, None
     oraw = getattr(old, "amendment", None)
     nraw = getattr(new, "amendment", None)
     import copy
@@ -1738,6 +1761,13 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
         if ol != nl:
             findings.append(_finding("warning", "amendability_changed",
                                      "amendment.layers changes"))
+        os_ = oa.structure.text() if oa.structure is not None else None
+        ns_ = na.structure.text() if na.structure is not None else None
+        if os_ != ns_:
+            findings.append(_finding(
+                "warning", "amendability_changed",
+                f"amendment.structure changes ({os_ or 'none'} → {ns_ or 'none'}); a change "
+                f"of what is amendable is not itself covered by the declaration"))
 
     # Apply every change at once, from the old tree as it is written.
     norm_old, clashes = _substitute(norm_old, subs)
@@ -1772,6 +1802,12 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
     diffs: list = []
     _diff_paths(o_sos, n_sos, norm_old, norm_new, [], diffs)
     changed_contracts: dict = {}
+    # A change of the rules that no declared parameter explains is a structural
+    # change: covered by the declaration when the old version declares who decides
+    # it (amendment.structure), an error otherwise.
+    structure = oa.structure
+    by = (f"a structural change decided by {structure.text()} (amendment.structure)"
+          if structure is not None else None)
     for path, how in diffs:
         label = ".".join(str(x) for x in path) or "sos"
         section = str(path[0]) if path else ""
@@ -1779,11 +1815,22 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
         if how == "reordered":
             if not _order_matters(path):
                 level = "warning"
+            if level == "error" and structure is not None:
+                findings.append(_finding(
+                    "warning", "structural_change",
+                    f"the order of {label} changes; the semantics use this order; {by}",
+                    location=label, decided_by=structure.text()))
+            else:
+                findings.append(_finding(
+                    level, "reordered",
+                    f"the order of {label} changes" + (
+                        "; the semantics use this order" if level == "error" else ""),
+                    location=label))
+        elif level == "error" and structure is not None:
             findings.append(_finding(
-                level, "reordered",
-                f"the order of {label} changes" + (
-                    "; the semantics use this order" if level == "error" else ""),
-                location=label))
+                "warning", "structural_change",
+                f"{label} is {how} and no declared parameter explains it; {by}",
+                location=label, decided_by=structure.text()))
         else:
             findings.append(_finding(
                 level, "unexplained_change",
@@ -1862,6 +1909,7 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
         "previous": na.previous, "effective": na.effective,
         "reverts": na.reverts, "base_version": base_version,
         "versioning": oa.versioning,
+        "structure": structure.text() if structure is not None else None,
         "decisions": list(na.decisions),
         "parameters": params_out,
         "contracts": contracts_out,
@@ -1906,6 +1954,8 @@ def format_diff_text(result: dict) -> str:
         v = result["versioning"]
         lines.append("  versioning (old version): " + ", ".join(
             f"{k} {v[k]}" for k in _VERSIONING_KEYS if k in v))
+    if result.get("structure"):
+        lines.append(f"  structure (old version): decided by {result['structure']}")
     if result.get("decisions"):
         lines.append("  decisions: " + ", ".join(f"{d['id']} ({d['ref']})"
                                                   for d in result["decisions"]))

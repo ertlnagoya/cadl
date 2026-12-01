@@ -1071,3 +1071,52 @@ class TestVersioning:
         assert {"version_not_next", "period_too_soon"} <= {f["kind"] for f in out["findings"]}
         assert main(["check", str(a)]) == 0
         capsys.readouterr()
+
+
+# --- amendment.structure: who decides a structural change (K.3, K.7) ------------------
+
+def _structure(text: str, decided_by: str = "OPERATOR") -> str:
+    return edit(text, ("      contract: { decided_by: OPERATOR }\n",
+                       "      contract: { decided_by: OPERATOR }\n"
+                       f"    structure: {{ decided_by: {decided_by} }}\n"))
+
+
+class TestStructure:
+    def test_structural_change_is_covered_and_names_its_authority(self, tmp_path):
+        old = _structure(V1)
+        new = _structure(edit(V2, ("severity: Minor", "severity: Major")))
+        r = diff(old, new, tmp_path)
+        assert r["ok"], r["errors"]
+        assert "structural_change" in kinds(r, "warning")
+        assert r["structure"] == "OPERATOR"
+        assert has([f["text"] for f in r["findings"]], "on_violation",
+                   "a structural change decided by OPERATOR (amendment.structure)")
+        assert "structure (old version): decided by OPERATOR" in format_diff_text(r)
+
+    def test_without_structure_it_stays_an_error(self, tmp_path):
+        r = diff(V1, _structure(edit(V2, ("severity: Minor", "severity: Major"))), tmp_path)
+        assert not r["ok"] and "unexplained_change" in kinds(r)
+        assert r["structure"] is None
+        assert has([f["text"] for f in r["findings"] if f["level"] == "warning"],
+                   "amendment.structure changes (none → OPERATOR)")
+
+    def test_parameters_are_still_held_to_their_bounds(self, tmp_path):
+        new = _structure(edit(V2, ('"ROBOT.blocking >= 2 AND', '"ROBOT.blocking >= 1 AND'),
+                              ("        value: 2\n        min: 1", "        value: 1\n        min: 1")))
+        r = diff(_structure(V1), new, tmp_path)
+        assert not r["ok"] and "outside_amendability" in kinds(r)
+
+    def test_structure_needs_decided_by(self):
+        bad = edit(V1, ("      contract: { decided_by: OPERATOR }\n",
+                        "      contract: { decided_by: OPERATOR }\n"
+                        "    structure: { procedure: single }\n"))
+        assert has(errors(bad), "amendment.structure: decided_by: is missing")
+        bad = edit(V1, ("      contract: { decided_by: OPERATOR }\n",
+                        "      contract: { decided_by: OPERATOR }\n"
+                        "    structure: { decided_by: OPERATOR, layer: rule }\n"))
+        assert has(errors(bad), "amendment.structure: unknown key 'layer'")
+
+    def test_ir(self):
+        assert ir(parse(_structure(V1, "COUNCIL")))["structure"] == {
+            "decided_by": "COUNCIL", "procedure": "single", "quorum": None, "voters": []}
+        assert "structure" not in ir(parse(V1))
