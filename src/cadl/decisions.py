@@ -1058,7 +1058,7 @@ class _Verifier:
 
     def amendable(self, e: dict) -> None:
         got = self.in_force(e)
-        if got is None or not got[1].parameters:
+        if got is None or (not got[1].parameters and got[1].structure is None):
             self.out["not_checked"].append(
                 f"L-10: proposal {e['id']}: " + ("the version in force is not at hand"
                                                  if got is None else
@@ -1077,9 +1077,15 @@ class _Verifier:
         params = {p.id: p for p in got[1].parameters}
         for c in e["changes"]:
             p = params.get(c["parameter"])
+            if p is None and c.get("layer") is None and got[1].structure is not None:
+                # a structural change (layer null): covered by amendment.structure;
+                # who decides it is checked under L-11
+                continue
             if p is None:
                 bad_change(f"{c['parameter']!r} is not an amendable parameter of "
-                                    "the version in force")
+                                    "the version in force" + (
+                                        "" if got[1].structure is None or c.get("layer") is None
+                                        else "; a structural change has layer null"))
                 continue
             old, new = quantity(c["from"]), quantity(c["to"])
             if old is None or new is None or p.value is None or old.kind != p.value.kind \
@@ -1110,46 +1116,51 @@ class _Verifier:
         if on is None or on.get("type") != "proposal" or on.get("kind") != "amendment":
             return
         got = self.in_force(on)
-        if got is None or not got[1].parameters:
+        if got is None or (not got[1].parameters and got[1].structure is None):
             self.out["not_checked"].append(f"L-6 and L-11: decision {d['id']}: the authority of "
                                            "K.3 is not at hand")
             return
         params = {p.id: p for p in got[1].parameters}
+        structure = got[1].structure
         decider = self.rec.parties.get(d["by"], {})
         delegate_of = self.rec.parties.get(decider.get("on_behalf_of") or "", {})
         votes = self.votes_on(d, on["id"])
         adopting = d["choice"] == on["id"]
         for c in on["changes"]:
             p = params.get(c["parameter"])
-            if p is None:
+            if p is not None:
+                a, pid = p.authority, p.id
+            elif c.get("layer") is None and structure is not None:
+                # a structural change: decided under amendment.structure
+                a, pid = structure, f"{c['parameter']} (a structural change)"
+            else:
                 continue
-            a = p.authority
             if adopting and a.decided_by and proc != "override" and not (
                     _actor_matches(a.decided_by, decider.get("actor"))
                     or _actor_matches(a.decided_by, delegate_of.get("actor"))):
-                self.err("L-11", d, f"{p.id} is decided by {a.text()}; '{d['by']}' is "
+                self.err("L-11", d, f"{pid} is decided by {a.text()}; '{d['by']}' is "
                                     "neither that party nor acts on its behalf")
             if a.procedure != "vote":
                 if proc in ("vote", "override"):
-                    self.err("L-6", d, f"{p.id} is decided by {a.text()}, not by a vote")
+                    self.err("L-6", d, f"{pid} is decided by {a.text()}, not by a vote")
                 continue
             counted = {by: v for by, v in votes.items() if not a.voters or any(
                 _actor_matches(x, self.rec.parties.get(by, {}).get("actor")) for x in a.voters)}
             if len(counted) != len(votes):
-                self.err("L-11", d, f"{p.id}: a vote in the basis is not by a voter of "
+                self.err("L-11", d, f"{pid}: a vote in the basis is not by a voter of "
                                     f"{', '.join(a.voters)}")
             if a.quorum is None:
-                self.out["not_checked"].append(f"L-6: decision {d['id']}: {p.id} has no quorum")
+                self.out["not_checked"].append(f"L-6: decision {d['id']}: {pid} has no quorum")
                 continue
             yes = sum(v["value"] == "yes" for v in counted.values())
             passes = yes >= a.quorum
             follows = passes == adopting
             if proc == "vote" and not follows:
-                self.err("L-6", d, f"{p.id}: {yes} yes vote(s) against the quorum {a.quorum}; "
+                self.err("L-6", d, f"{pid}: {yes} yes vote(s) against the quorum {a.quorum}; "
                                    f"a decision by vote {'adopts' if passes else 'rejects'} "
                                    f"{on['id']}")
             if proc == "override" and follows:
-                self.err("L-6", d, f"{p.id}: {yes} yes vote(s) against the quorum {a.quorum}: "
+                self.err("L-6", d, f"{pid}: {yes} yes vote(s) against the quorum {a.quorum}: "
                                    "the decision follows the votes, so it is not an override")
 
     # --- findings -------------------------------------------------------------

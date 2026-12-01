@@ -823,3 +823,63 @@ def test_a_delegation_is_not_an_entry_of_decisions_0_2(tmp_path):
     r = _delegated_record(tmp_path, None, fmt=FORMAT_2)
     assert r["valid"], r["errors"]
     assert "delegated" in kinds(r)
+
+
+# --- structural changes under amendment.structure (K.3, L-10, L-11) ------------------
+
+def _with_structure(tmp_path, decided_by=None) -> Path:
+    text = V1.read_text(encoding="utf-8")
+    if decided_by is not None:
+        old = "      contract: { decided_by: OPERATOR }\n"
+        assert old in text
+        text = text.replace(old, old + f"    structure: {{ decided_by: {decided_by} }}\n")
+    p = tmp_path / "v1_structure.cadl"
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def _structural_record(tmp_path, model: Path, layer=None) -> Path:
+    entries = [
+        _e("P1", "proposal", "llm", kind="amendment", title="Add a contract",
+           changes=[{"parameter": "contracts.NEW_CONTRACT", "from": None, "to": "added",
+                     "layer": layer}],
+           objective=None, measure=None, affected=[], **_ev("a new duty")),
+        _e("D1", "decision", "operator", basis=["P1"], question="Add it?",
+           options=["P1", "keep"], choice="P1", procedure="single", rule=None, affected=[],
+           result="added", **_ev("adopted")),
+    ]
+    chain = DecisionChain(run_id=RUN_ID)
+    lines = [chain.header({"name": "RobotTown", "version": "1",
+                           "source_sha256": file_sha256(model)}, PARTIES, T, "hours")]
+    lines += [chain.entry(e) for e in entries] + [chain.end()]
+    p = tmp_path / "structural.jsonl"
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return p
+
+
+def test_a_structural_change_without_structure_is_not_amendable(tmp_path):
+    model = _with_structure(tmp_path)
+    r = verify(_structural_record(tmp_path, model), versions=[model])
+    assert "L-10" in rules(r)
+    assert any("NEW_CONTRACT" in e["what"] for e in r["errors"])
+
+
+def test_a_structural_change_by_the_declared_authority_is_valid(tmp_path):
+    model = _with_structure(tmp_path, "OPERATOR")
+    r = verify(_structural_record(tmp_path, model), versions=[model])
+    assert "L-10" not in rules(r) and "L-11" not in rules(r), r["errors"]
+
+
+def test_a_structural_change_by_another_party_is_l11(tmp_path):
+    model = _with_structure(tmp_path, "COUNCIL")
+    r = verify(_structural_record(tmp_path, model), versions=[model])
+    assert "L-11" in rules(r)
+    assert any("a structural change" in e["what"] and "COUNCIL" in e["what"]
+               for e in r["errors"])
+
+
+def test_a_structural_change_names_no_layer(tmp_path):
+    model = _with_structure(tmp_path, "OPERATOR")
+    r = verify(_structural_record(tmp_path, model, layer="rule"), versions=[model])
+    assert "L-10" in rules(r)
+    assert any("layer null" in e["what"] for e in r["errors"])
