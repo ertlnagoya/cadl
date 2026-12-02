@@ -6,6 +6,33 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Purpose extension (Appendix M, `purpose: 0.1`, requires `norms: 0.1`):
+  interests and legal basis. `sources:` declares the documents the norms
+  rest on, one version of a provision per source, with `in_force:` and
+  `delegated_by:`; `interests:` declares the interests the norms protect
+  (`kind: legal` or `stakeholder`) with metrics as `benchmarks:` or a
+  reason in `unmeasured:`. Contracts and norms take `serves:` and
+  `basis:`; metrics and amendable parameters take `basis:`. A norm takes
+  the values of its contract when it gives none, and serves the
+  interests of a power that activates it. `cadl check` applies M-0 to
+  M-13 (for example M-6, a norm that serves no interest, and M-10, a
+  basis not in force on the day the version takes effect).
+- `cadl purpose-report FILE` (M.6) and `cadl purpose-impact FILE
+  --source ID [--provision TEXT]` (M.8): the interests and the norms
+  that serve them, and what a change of a source may affect, following
+  delegations.
+- `cadl amend-diff`: when a version declares the extension, its keys are
+  not compared as changes of the rules (K.7, M.11); the findings
+  `interest_added`, `interest_removed`, `interest_coverage`,
+  `benchmark_dropped` (M-14), `basis_replaced` (M-15),
+  `content_changed_same_basis` (M-16), `source_added`, `source_removed`
+  and `source_changed` are reported instead.
+- `cadl sim-ir`: the key `purpose` (M.9) with the sources, the interests
+  and the interests and basis of every norm.
+- Examples `purpose_av_responder_v1.cadl` and `_v2.cadl` (M.10).
+
 ## [0.3.51] — 2026-12-01
 
 ### Added

@@ -975,6 +975,49 @@ Errors (exit status 1) are the rules L-1 to L-8: the chain, the fields of every 
 
 From 0.3.38 (decisions 0.2, format `cadl-decisions/2`; records of `cadl-decisions/1` are read as before) a party gives the `layers` on which it decides (`rule`, `contract`, `regulation`, or `null` for any), and a follow-up gives `fulfilled_by`: what fulfils it (`type` of the entry; for a measurement, `of`, `same_method_as`, the `id` of a measurement whose `method` it must have, that is, the same runs and conditions, and `subjects`, the metrics it must give), or `null` for any later entry. Two more errors: a decision that adopts a proposal changing a layer outside its decider's `layers` (L-5), and a party that acts on behalf of another on layers the other does not decide (L-8). One more finding: `fulfilment not shown`, an entry that names a follow-up in `fulfils` without meeting its `fulfilled_by`; it does not count as fulfilling it. In the example, the measurement of period 2 claims the follow-up of D1, which asked to re-measure under the conditions of period 1, with other seeds; the re-measurement `F2.D1.f1` fulfils it. `DecisionChain` writes `cadl-decisions/2`, filling `layers: null` and `fulfilled_by: null` when a writer leaves them out (`format="cadl-decisions/1"` writes the old format).
 
+### Interests and Legal Basis (purpose 0.1)
+
+From 0.3.52 a model can say why each norm is there and what it rests on (Appendix M of the specification). `sources:` declares the documents the norms rest on, one version of a provision per source, with the period in which it is in force (`in_force: {from, until}`) and the source that delegated it (`delegated_by:`); `interests:` declares the values the norms protect (`kind: legal`) or the interests of a party (`kind: stakeholder`), with metrics as `benchmarks:` or the reason why there is none (`unmeasured:`). A contract or a norm says which interests it `serves:` and which provisions it rests on (`basis:`, each a `source:`, a `provision:` and a `role:` of `direct`, `delegated`, `interpretation` or `finding`); a metric and an amendable parameter may give a `basis:` too. A norm takes the values of its contract when it gives none, and also serves the interests of a power that activates it.
+
+```yaml
+  extensions:
+    - norms: 0.1
+    - amendment: 0.1
+    - purpose: 0.1
+  contracts:
+    - id: RESPONDER_HOTLINE
+      parties: [RESPONDER, MANUFACTURER, REMOTE_OPERATOR]
+      serves: [realtime_contact]
+      basis:
+        - { source: veh38751_sb1246, provision: "(b)(1)" }
+      norms:
+        - id: answer_call
+          kind: obligation
+          basis:
+            - { source: veh38751_sb1246, provision: "(b)(1)(B)" }
+          ...
+  sources:
+    - id: veh38751_sb1246
+      title: "Vehicle Code §38751 (SB 1246, Stats. 2026, ch. 1021, SEC. 5)"
+      kind: statute
+      in_force: { from: "2028-07-01" }
+  interests:
+    - id: realtime_contact
+      text: "An emergency response official reaches a qualified human in real time"
+      holder: public
+      benchmarks: [m_hotline_late]
+```
+
+`cadl check` applies the rules M-1 to M-4 (errors: references, ids, dates, kinds) and M-6 to M-13 (warnings): a norm that serves no interest (M-6), a legal interest without benchmarks or `unmeasured:` (M-7) or that no norm serves (M-8), a norm without basis in a file with `sources:` (M-9), a basis not in force on the day the version takes effect (`amendment.effective.at`, M-10), a norm resting on findings only (M-11), a benchmark without formula or target (M-12), and a `safety: true` parameter whose norms serve no measured legal interest (M-13). Keys used without declaring `purpose: 0.1` get one warning (M-0).
+
+```bash
+cadl purpose-report examples/purpose_av_responder_v2.cadl
+cadl purpose-impact examples/purpose_av_responder_v2.cadl --source veh38751_sb1246 --provision "(d)(2)"
+cadl amend-diff examples/purpose_av_responder_v1.cadl examples/purpose_av_responder_v2.cadl
+```
+
+`cadl purpose-report FILE [--format text|json]` gives the counts, the norms that serve each interest, and the norms that rest on each source. `cadl purpose-impact FILE --source ID [--provision TEXT] [--format text|json]` lists what a change of a source may affect: the sources made under its delegation, the norms that cite it at a matching provision (prefix), their contracts, interests and benchmarks, and the amendable parameters at those norms. When a version declares the extension, `cadl amend-diff` no longer compares these keys as changes of the rules (K.7) and reports instead the interests gained or lost (M-14), the norms whose basis is replaced while their content stays the same (M-15, as for a re-enacted section), the norms whose content changes under the same basis (M-16, a warning), and changes of `sources:`. `cadl sim-ir` adds the key `purpose` with the interests and basis of every norm.
+
 ### Stochastic Model (PRISM Export)
 
 A file that declares `stochastic: 0.1` under `extensions:` may carry a `model:` block (Appendix H of the specification): a parametric discrete-time Markov chain written as guarded probabilistic commands over finite state variables, in which parameters can be bound to `alpha`, `beta`, or `lambda` of a contract. Each regime of `transitions:` is a *design* with its own parameter values and commands. See `examples/stochastic_robot_delivery.cadl`.
@@ -1122,6 +1165,7 @@ This generates the IR JSON, the Unity C# tree, and drops the latter into the Uni
 | `agents_tool_governance.cadl` | LLM planner, sub-agent and two tool servers (agents 0.1) | — | Enforced contract, escalation to a human, delegation with provenance; sample inputs in `agents_inputs/`, traces for `cadl agents-run` in `traces/` |
 | `grounding_robot_delivery.cadl` | Robot delivery with norms and the grounding extension (grounding 0.1) | Acknowledged | The example of Appendix J, J.9: information items, `shares:`, a sanction magnitude; indices 5/8, 1/2 and coverage 1/3 with `cadl norms-indices` |
 | `amendment_robot_town_v1.cadl`, `amendment_robot_town_v2.cadl` | The robot town of the Course D hands-on, two versions of its rules (amendment 0.1) | Collaborative | Amendable parameters by layer, decided by a council vote or by the operator; transitional rules; a KPI measured over five runs with a target by period; `cadl amend-diff` shows `block_k` 3 → 2 |
+| `purpose_av_responder_v1.cadl`, `purpose_av_responder_v2.cadl` | Driverless vehicles and emergency response officials in California under §38751 as added by AB 1777 and as re-enacted by SB 1246 (purpose 0.1) | Acknowledged | The example of Appendix M, M.10: sources with periods in force, interests with benchmarks, `serves:` and `basis:`; `cadl amend-diff` reports two norms whose basis is replaced (M-15) |
 | `decisions_robot_town.jsonl` | The decision record of period 1 of the robot town (decisions 0.2, Appendix L, L.9) | — | Objective, LLM proposal with predictions, measurements, votes, recommendation, override by the operator, follow-up with the measurement that fulfils it, version 2; `cadl decisions-verify` with `--version amendment_robot_town_v1.cadl` |
 | `agents_change_control.cadl` | Owner, lead agent, two workers and a repository (agents 0.1) | — | A prohibition in force between a trigger and an `until:`, delegation with `max_depth: 1` and `until:`; traces for `cadl agents-run` in `traces/` |
 
@@ -1244,6 +1288,7 @@ tests/
   norms_amend_diff.py    Pairs of versions and traces for test_norms_amend_diff.py
   test_grounding_extension.py  Grounding extension: indices, rules, IR, `cadl norms-indices`
   test_grounding_sos.py  Grounding extension: the quantities of the SoS over all contracts
+  test_purpose_extension.py  Purpose extension: rules M-0 to M-13, report, impact, `cadl amend-diff` (M.7, M.11), IR
   test_norms_wildcards.py Wildcard and range references in predicates (F.5): rewriting, equivalence with the quantified forms, N-15
   test_norms_monitor.py  Generated norms monitor against `cadl norms-eval` (examples, recorded and random traces)
   norms_monitor_cases.py pytest plugin that records the cases of test_norms_eval.py for it
@@ -1318,6 +1363,7 @@ CADL is alpha software (see [CHANGELOG.md](CHANGELOG.md)); the language and the 
 | Norms extension: design-time checking of one contract instance with PRISM (`cadl norms-check`) | Available (groups of compared quantities beyond 50,000 states of the elimination, or `--max-states` up to 1,000,000, are refused) |
 | Grounding extension (grounding 0.1), norms side: derived indices and incentive coverage (`cadl norms-indices`), rules J-1 to J-9, IR, comparison of two versions (J-13 in `cadl norms-diff`) | Available |
 | Amendment extension (amendment 0.1): amendable parameters with layer, deciding actor, range and steps; version, effective time and transitional rule; measured and scheduled metrics; decision records (rules K-1 to K-13, IR, `cadl amend-diff`) | Available (declarations; no runtime applies the versions) |
+| Purpose extension (purpose 0.1): sources, interests, `serves:` and `basis:`; rules M-0 to M-13, `cadl purpose-report`, `cadl purpose-impact`, M-14 to M-16 in `cadl amend-diff`, IR | Available (provisions matched by prefix; generated monitors do not write the interests and basis) |
 | Decision records (decisions 0.2, Appendix L): writing and verifying (`cadl decisions-verify`), L-1 to L-11, findings | Available; the reference implementation does not write records itself (cadl-robot-town does) |
 | Strategic model extension (games 0.1): equilibrium checks and certified equilibrium maps (`cadl game-check`), with the link to norms of Appendix J (`sanction_of:` / `reward_of:`, J-10 to J-12, J-14) | Available (the export is compared with PRISM-games 3.2.4) |
 | Agent governance extension (agents 0.1): checks, decision function, runtime on a recorded trace (holds, delegations, hash-chained audit records; `cadl agents-run`, `cadl audit-verify`), MCP stdio gateway (`cadl mcp-gateway`), A2A gateway over JSON-RPC, HTTP+JSON and gRPC (`cadl a2a-gateway`), Rego / Cedar boundary policies | Available (the gateways are references, tested with fake servers, agents and clients and with the official MCP and A2A SDKs) |

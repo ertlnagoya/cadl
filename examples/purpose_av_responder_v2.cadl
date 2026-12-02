@@ -1,0 +1,207 @@
+# =====================================================================
+# purpose_av_responder_v2.cadl -- the example of Appendix M (purpose 0.1)
+#
+# Version 2: Vehicle Code §38751 as added by SB 1246 SEC. 5 (operative
+# 2028-07-01), which replaces the AB 1777 version on that day and adds
+# the acknowledgement of a geofencing message within two minutes (d)(5).
+# A reduced form of the av-responder-sos model.
+#
+# The purpose extension declares the sources the norms rest on (each
+# version of a provision a source of its own, with when it is in force),
+# the interests the norms protect with the metrics that measure them, and
+# for every contract and norm the interests it serves (serves:) and the
+# provisions it rests on (basis:). `cadl amend-diff` from version 1
+# reports the norms whose basis is replaced while their content stays the
+# same (M-15) and the norms that now serve an interest (M-14).
+#
+#   cadl purpose-impact purpose_av_responder_v2.cadl --source veh38751_sb1246 --provision "(d)"
+#   cadl amend-diff     purpose_av_responder_v1.cadl purpose_av_responder_v2.cadl
+# =====================================================================
+
+sos:
+  name: "AVEmergencyResponderInterface"
+  type: Acknowledged
+  version: "2"
+
+  extensions:
+    - norms: 0.1
+    - amendment: 0.1
+    - purpose: 0.1
+
+  actors:
+    - id: LEGISLATURE
+      role: "state_legislature"
+    - id: DMV
+      role: "permit_authority"
+    - id: RESPONDER
+      role: "emergency_response_official"
+    - id: MANUFACTURER
+      role: "av_manufacturer"
+    - id: REMOTE_OPERATOR
+      role: "remote_human_operator"
+    - id: "AV[1..N]"
+      role: "driverless_vehicle"
+
+  contracts:
+    # The emergency response telephone line, one instance per call
+    - id: RESPONDER_HOTLINE
+      parties: [RESPONDER, MANUFACTURER, REMOTE_OPERATOR]
+      serves: [realtime_contact]
+      basis:
+        - { source: veh38751_sb1246, provision: "(b)(1)" }
+      norms:
+        - id: answer_call
+          kind: obligation
+          basis:
+            - { source: veh38751_sb1246, provision: "(b)(1)(B)" }
+          bearer: REMOTE_OPERATOR
+          counterparty: RESPONDER
+          trigger: "RESPONDER -> REMOTE_OPERATOR : emergency_call"
+          content: "REMOTE_OPERATOR -> RESPONDER : call_answered"
+          deadline: 30s
+          on_violation: { severity: Critical }
+
+    # The emergency geofence, one instance per geofencing message
+    - id: EMERGENCY_GEOFENCE
+      parties: [RESPONDER, MANUFACTURER, "AV[*]"]
+      serves: [scene_access]
+      basis:
+        - { source: veh38751_sb1246, provision: "(d)" }
+      counts_as:
+        - when: "RESPONDER -> MANUFACTURER : geofence_message"
+          creates: geofence_issued
+      norms:
+        - id: issue_geofence
+          kind: power
+          basis:
+            - { source: veh38751_sb1246, provision: "(d)(1)" }
+          bearer: RESPONDER
+          content: geofence_issued
+          effects:
+            activate: [relay_directive, acknowledge_geofence]
+        - id: relay_directive
+          kind: obligation
+          basis:
+            - { source: veh38751_sb1246, provision: "(d)(2)" }
+          bearer: MANUFACTURER
+          counterparty: RESPONDER
+          content: "MANUFACTURER -> AV[*] : leave_area"
+          deadline: 2min
+          on_violation: { severity: Critical }
+        - id: acknowledge_geofence
+          kind: obligation
+          serves: [scene_access, realtime_contact]
+          basis:
+            - { source: veh38751_sb1246, provision: "(d)(5)" }
+          bearer: MANUFACTURER
+          counterparty: RESPONDER
+          content: "MANUFACTURER -> RESPONDER : geofence_ack"
+          deadline: 2min
+          on_violation: { severity: Major }
+
+    # The permit: the power of the DMV to suspend it (13 CCR §228.20)
+    - id: PERMIT
+      parties: [DMV, MANUFACTURER]
+      serves: [oversight]
+      basis:
+        - { source: ccr13_av_2026, provision: "228.20" }
+      norms:
+        - id: suspend
+          kind: power
+          bearer: DMV
+          content: "DMV -> MANUFACTURER : permit_suspended"
+          effects:
+            activate: [cease_operation]
+        - id: cease_operation
+          kind: obligation
+          basis:
+            - { source: ccr13_av_2026, provision: "228.20(c)" }
+          bearer: MANUFACTURER
+          counterparty: DMV
+          content: "MANUFACTURER -> DMV : operation_ceased"
+
+  sources:
+    - id: veh38750
+      title: "Vehicle Code §38750"
+      kind: statute
+      jurisdiction: "US-CA"
+    - id: veh38751_ab1777
+      title: "Vehicle Code §38751 (AB 1777, Stats. 2024, ch. 682, SEC. 2)"
+      kind: statute
+      jurisdiction: "US-CA"
+      in_force: { from: "2026-07-01", until: "2028-07-01" }
+    - id: veh38751_sb1246
+      title: "Vehicle Code §38751 (SB 1246, Stats. 2026, ch. 1021, SEC. 5)"
+      kind: statute
+      jurisdiction: "US-CA"
+      in_force: { from: "2028-07-01" }
+    - id: ccr13_av_2026
+      title: "13 CCR Articles 3.7 and 3.8 (adopted 2026)"
+      kind: regulation
+      jurisdiction: "US-CA"
+      in_force: { from: "2026-04-28" }
+      delegated_by: veh38750
+    - id: sb1246_findings
+      title: "SB 1246 SEC. 1 (legislative findings)"
+      kind: finding
+      jurisdiction: "US-CA"
+
+  interests:
+    - id: scene_access
+      text: "Emergency scenes and the passage of emergency vehicles are not obstructed by driverless AVs"
+      holder: public
+      basis:
+        - { source: sb1246_findings, provision: "SEC. 1(b)" }
+      benchmarks: [m_long_obstructions]
+    - id: realtime_contact
+      text: "An emergency response official reaches a qualified human in real time"
+      holder: public
+      basis:
+        - { source: sb1246_findings, provision: "SEC. 1(h)" }
+      benchmarks: [m_hotline_late]
+    - id: oversight
+      text: "The permit authority learns of violations and can suspend the permit"
+      holder: public
+      unmeasured: "no public record counts the suspensions"
+    - id: service_level
+      kind: stakeholder
+      text: "Routine remote assistance requests wait little (an operational goal)"
+      holder: MANUFACTURER
+      benchmarks: [m_assist_wait]
+
+  metrics:
+    - id: m_long_obstructions
+      formula: "long_obstructions"
+      target: "<= 0.05"
+    - id: m_hotline_late
+      formula: "hotline_late"
+      target: "<= 1.0"
+    - id: m_assist_wait
+      formula: "assist_wait"
+      target: "<= 2.0"
+
+  amendment:
+    previous: "1"
+    effective: { at: "2028-07-01" }
+    layers:
+      regulation: { decided_by: DMV }
+    structure: { decided_by: LEGISLATURE }
+    parameters:
+      - id: geofence_deadline
+        layer: regulation
+        decided_by: LEGISLATURE
+        safety: true
+        value: 2min
+        min: 1min
+        max: 10min
+        step: 1min
+        at: [contracts.EMERGENCY_GEOFENCE.norms.relay_directive.deadline]
+      - id: hotline_answer
+        layer: regulation
+        decided_by: LEGISLATURE
+        safety: true
+        value: 30s
+        min: 10s
+        max: 300s
+        step: 10s
+        at: [contracts.RESPONDER_HOTLINE.norms.answer_call.deadline]

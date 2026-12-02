@@ -777,4 +777,7 @@ class SoSDefinition:
     # measure: as written (`cadl.amendment.AmendmentRaw`), or None when the
     # file uses none of them.
     amendment: Any = None
+    # Purpose extension (Appendix M): the sos: mapping as written when the
+    # file uses a key of the extension (`cadl.purpose.PurposeRaw`), or None.
+    purpose: Any = None
     loc: SourceLocation | None = None

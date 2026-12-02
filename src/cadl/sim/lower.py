@@ -87,6 +87,8 @@ def lower_to_ir(sos: SoSDefinition) -> SimIR:
     ir.grounding_extension = _lower_grounding(sos, ir.institution)
     from ..amendment import ir as _amendment_ir
     ir.amendment = _amendment_ir(sos)
+    from ..purpose import ir as _purpose_ir
+    ir.purpose = _purpose_ir(sos)
     return ir
 
 

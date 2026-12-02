@@ -1585,6 +1585,12 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
     import copy
     o_sos = copy.deepcopy(oraw.sos) if oraw is not None else {}
     n_sos = copy.deepcopy(nraw.sos) if nraw is not None else {}
+    # The keys of the purpose extension (Appendix M) are annotations: when a
+    # version declares it they are not compared here but by M.7 (M.11).
+    from .purpose import diff_findings as _purpose_findings, purpose_declared, strip
+    if purpose_declared(old) or purpose_declared(new):
+        strip(o_sos)
+        strip(n_sos)
     findings: list = []
 
     if not amendment_declared(old):
@@ -1903,6 +1909,7 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
         for f in c["findings"]:
             if f["level"] == "error":
                 findings.append(dict(f, text=f"contract {c['id']}: {f['text']}"))
+    findings.extend(_purpose_findings(old, new))
     errors = [f["text"] for f in findings if f["level"] == "error"]
     return {
         "old_version": oa.version, "new_version": na.version,

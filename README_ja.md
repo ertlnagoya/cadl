@@ -944,6 +944,20 @@ amendment:
 
 0.3.34から、バージョンはシステムの動作中に適用されます（付録KのK.11）。`cadl norms-eval` とPythonターゲットの規範モニタは、効力の発生時点と経過規定をトレースに適用します（[トレースに対する規範の判定](#トレースに対する規範の判定)の「システムの動作中のバージョン」を参照）。`cadl metrics-eval FILE --measurements M.jsonl [--version FILE ...] [--period D] [--origin T] [--epoch] [--format text|json]` は測定値を判定します。測定（1行に1つのJSONオブジェクト。`metric`、区間の始まりを `t` または `period`、値を `value`、`samples`（`every:` があるとき）または `runs`（`runs:` があるとき）、目標の項の値を `values`（たとえば `{"count(orders)": 50}`）、必要なら `version`）は、区間の始まりで効力を持つバージョンにあるメトリクスの宣言のもとで、そのとき効力を持つ目標（メトリクスの `target:`、またはその時点以前の最後の `schedule:` の項目。`from: { version: X }` の項目は `X` の効力の発生時点から）と比べます。1回の実行の標本（⌈window / every⌉個）は `aggregate:` で、実行は `across_runs:` でまとめます。比較の形の目標（`>= 0.9 * count(orders)`、`<= 600s`。期間は秒）は値と正確に比べ、測定は目標を満たす（`met`）か満たさない（`not met`）かです。区間の中で目標が変わるとき（`schedule:` の項目によっても、区間の中で効力を持ち別の目標を与えるバージョンによっても）、スケジュールの項目を置けない（その形の時間の基準がない）とき、項に値がない（または `null` の）とき、目標が比較でないときは、理由とともに判定しません（`not judged`）。終了コードは、目標を満たさない測定がなければ0、あれば1、使い方の誤りは2です。`examples/measurements/amendment_robot_town.jsonl` にそれぞれの例があります。Pythonターゲットは、効力を持つバージョンを決めるホストのために `version.py`（バージョン、置き換えるバージョン、効力の発生時点、経過規定、パラメータの値、メトリクスのスケジュール）を書きます。`metrics.py` の、`schedule:` を持つメトリクスの目標の検査は `t` と時間の基準（`period=`、`origin=`、`epoch=`）を受け取り、`t` で効力を持つ目標と比べます。それらがないときは `None`（判定しない）を返します。0.3.35 からは、`amendment:` ブロックを持つファイルのすべての目標の検査が `versions=` も受け取ります。これは実行のバージョンの `version.py` のモジュールを列の順に並べたものです（`version.py` には `TARGETS` を加えました）。これを与えると、`t` は測定の区間の始まりになり、検査は `cadl metrics-eval` と同じに判定します。`from: { version: X }` の項目は `X` の効力の発生時点に置きます。検査は、自分のバージョンが `t` で効力を持たないとき、項目を置けないとき、`measure:` の区間の中で目標が変わるとき（項目によっても、区間の中で効力を持ち、別の目標を与えるかメトリクスを宣言しないバージョンによっても）、`None` を返します。時間の基準が効力の発生時点を置けないバージョンには `ValueError` を出し、時間の基準がないときは、`version=` で効力を持つバージョンを与えない限り最初のバージョンが効力を持ちます。これは `cadl metrics-eval` と同じです。テストは、無作為な1800個の測定でこれを `cadl metrics-eval` と比べます。目標をPythonの式にできない検査は、どのファイルでも `None` を返します（0.3.33までは `True` を返していました）。契約の検査はステップをまたいでインスタンスを保持しないので、ホストは効力を持つバージョンのパッケージを実行することでバージョンを適用します。動いているインスタンスを保持し、それを移せないものは拒否します。Rego と Solidity の規範モニタは、`previous:` を持つバージョンに切り替わるインスタンスの契約について生成せず（警告を出します）、`unity-csharp` は、`lifecycle:` を持つ契約が切り替わるそのようなバージョンを拒否します。ただし、0.3.36 からは、`cadl codegen --version` で実行のほかのバージョンを与えれば生成します。`cadl norms-check --version` は、経過規定が `keep` か `in_states:` を持つ `switch` であるバージョンを拒否します。
 
+### 法益と根拠（purpose 0.1）
+
+0.3.52から、各規範がなぜ置かれ、何に基づくかをモデルに書けます（仕様の付録M）。`sources:` は規範が基づく文書を、条項の版ごとに1つの典拠として、効力の期間（`in_force: {from, until}`）と委任した典拠（`delegated_by:`）とともに宣言します。`interests:` は規範が守る価値（`kind: legal`）または当事者の利益（`kind: stakeholder`）を、ベンチマークとしてのメトリクス（`benchmarks:`）か、測らない理由（`unmeasured:`）とともに宣言します。契約と規範は、奉仕する法益（`serves:`）と基づく条項（`basis:`。各項目は `source:`、`provision:`、`role:`（`direct`、`delegated`、`interpretation`、`finding`））を書きます。メトリクスと改正できるパラメータも `basis:` を書けます。規範は、書かなければ契約の値を受け継ぎ、自分を有効にする権限の法益にも奉仕します。
+
+`cadl check` は規則M-1からM-4（エラー：参照、id、日付、種類）とM-6からM-13（警告）を適用します。警告は、どの法益にも奉仕しない規範（M-6）、ベンチマークも `unmeasured:` もない法益（M-7）、どの規範も奉仕しない法益（M-8）、`sources:` のあるファイルで根拠のない規範（M-9）、バージョンの施行日（`amendment.effective.at`）に効力のない根拠（M-10）、認定事実だけに基づく規範（M-11）、式か目標のないベンチマーク（M-12）、規範が測られた法益に奉仕しない `safety: true` のパラメータ（M-13）です。`purpose: 0.1` を宣言せずにキーを使うと警告を1つ出します（M-0）。
+
+```bash
+cadl purpose-report examples/purpose_av_responder_v2.cadl
+cadl purpose-impact examples/purpose_av_responder_v2.cadl --source veh38751_sb1246 --provision "(d)(2)"
+cadl amend-diff examples/purpose_av_responder_v1.cadl examples/purpose_av_responder_v2.cadl
+```
+
+`cadl purpose-report FILE [--format text|json]` は、規範の数、法益ごとに奉仕する規範、典拠ごとに基づく規範を示します。`cadl purpose-impact FILE --source ID [--provision TEXT] [--format text|json]` は、典拠の改正が影響しうるもの（委任を受けた典拠、一致する条項（前方一致）を挙げる規範とその契約、法益、ベンチマーク、それらの規範の改正できるパラメータ）を列挙します。バージョンがこの拡張を宣言すると、`cadl amend-diff` はこれらのキーを規則の変更（K.7）として比べず、代わりに法益の被覆の変化（M-14）、内容が同じで根拠が替わった規範（M-15。再制定された条項など）、同じ根拠のもとで内容が変わった規範（M-16。警告）、`sources:` の変更を報告します。`cadl sim-ir` は、規範ごとの法益と根拠を持つキー `purpose` を加えます。
+
 ### 確率モデル（PRISMへの出力）
 
 `extensions:` で `stochastic: 0.1` を宣言したファイルには、`model:` ブロック（仕様書の付録H）を書けます。これは、有限の状態変数の上のガード付き確率コマンドで書くパラメトリック離散時間マルコフ連鎖で、パラメータを契約の `alpha`・`beta`・`lambda` に束縛できます。`transitions:` の各運用モードが、固有のパラメータ値とコマンドを持つ一つの「設計」になります。例は `examples/stochastic_robot_delivery.cadl` にあります。
@@ -1090,6 +1104,7 @@ IR JSON と Unity C# ツリーが生成され、後者が [cadl-raspimouse-simul
 | `sos_dsl_robot_delivery.cadl` | SoS-DSL拡張を使ったロボット配送 | 認知型 | 契約ライフサイクル（7状態）、3つのモニタ。ハンズオン講座で使うサンプル |
 | `agents_tool_governance.cadl` | LLMプランナ、サブエージェント、2つのツールサーバ（agents 0.1） | — | 執行対象の契約、人へのエスカレーション、来歴つきの委任。サンプル入力は `agents_inputs/`、`cadl agents-run` 用のトレースは `traces/` |
 | `grounding_robot_delivery.cadl` | 規範と根拠付け拡張を使ったロボット配送（grounding 0.1） | 認知型 | 付録J、J.9の例。情報項目、`shares:`、制裁の大きさ。`cadl norms-indices` で指標5/8、1/2、被覆率1/3 |
+| `purpose_av_responder_v1.cadl`、`purpose_av_responder_v2.cadl` | AB 1777が加え、SB 1246が再制定した§38751のもとでのカリフォルニア州の無人の自動運転車と緊急対応の職員（purpose 0.1） | 認知型 | 付録M、M.10の例。効力の期間を持つ典拠、ベンチマークを持つ法益、`serves:` と `basis:`。`cadl amend-diff` は根拠が替わった2つの規範を報告する（M-15） |
 | `amendment_robot_town_v1.cadl`、`amendment_robot_town_v2.cadl` | コースDのハンズオンのロボットの街と、その規則の二つのバージョン（amendment 0.1） | 協調型 | 層ごとの改正できるパラメータ（委員会の投票か運営者が判断）、経過規定、5回の実行で測り期ごとに目標を変えるKPI。`cadl amend-diff` で `block_k` 3 → 2 |
 | `agents_change_control.cadl` | 所有者、リードエージェント、2つのワーカー、リポジトリ（agents 0.1） | — | トリガから `until:` までの間だけ発効する禁止、`max_depth: 1` と `until:` を持つ委任。`cadl agents-run` 用のトレースは `traces/` |
 
@@ -1211,6 +1226,7 @@ tests/
   norms_amend_diff.py    test_norms_amend_diff.py のバージョンの組とトレース
   test_grounding_extension.py  根拠付け拡張：指標、規則、IR、`cadl norms-indices`
   test_grounding_sos.py  根拠付け拡張：すべての契約の上のSoSの量
+  test_purpose_extension.py  法益と根拠の拡張：規則M-0からM-13、報告、影響、`cadl amend-diff`（M.7、M.11）、IR
   test_norms_wildcards.py 述語の中のワイルドカード参照と範囲参照（F.5）：書き換え、限量子の形との一致、N-15
   test_norms_monitor.py  生成した規範モニタと `cadl norms-eval` の比較（サンプル、記録したケース、ランダムなトレース）
   norms_monitor_cases.py そのために test_norms_eval.py のケースを記録するpytestプラグイン
@@ -1284,6 +1300,7 @@ CADLはアルファ版です（[CHANGELOG.md](CHANGELOG.md)を参照）。言語
 | 規範拡張：PRISMによる1つの契約インスタンスの設計時の検査（`cadl norms-check`） | 利用可能（互いに比べる量のまとまりで、消去の状態が50,000、または `--max-states` で上げた1,000,000までの制限を超えるものは拒否する） |
 | 根拠付け拡張（grounding 0.1）の規範側：導出指標とインセンティブ被覆率（`cadl norms-indices`）、規則J-1からJ-9、IR、二つの版の比較（`cadl norms-diff` のJ-13） | 利用可能 |
 | 改正拡張（amendment 0.1）：層、判断するアクター、範囲とステップを持つ改正できるパラメータ、バージョン、効力の発生時点と経過規定、測定方法とスケジュールを持つメトリクス、判断の記録（規則K-1からK-13、IR、`cadl amend-diff`） | 利用可能（宣言のみ。バージョンを適用する実行時の仕組みはありません） |
+| 法益と根拠の拡張（purpose 0.1）：典拠、法益、`serves:` と `basis:`、規則M-0からM-13、`cadl purpose-report`、`cadl purpose-impact`、`cadl amend-diff` のM-14からM-16、IR | 利用可能（条項は前方一致で照合する。生成したモニタは法益と根拠を書かない） |
 | 戦略モデル拡張（games 0.1）：均衡検査と保証付きの均衡マップ（`cadl game-check`）、付録Jの規範との結び付け（`sanction_of:` / `reward_of:`、J-10からJ-12、J-14） | 利用可能（出力はPRISM-games 3.2.4と比較済み） |
 | エージェントガバナンス拡張（agents 0.1）：検査、判定関数、記録済みトレースに対するランタイム（保留、委任、ハッシュ連鎖つきの監査記録。`cadl agents-run`、`cadl audit-verify`）、MCPのstdioゲートウェイ（`cadl mcp-gateway`）、JSON-RPC、HTTP+JSON、gRPCによるA2Aゲートウェイ（`cadl a2a-gateway`）、Rego / Cedarの境界ポリシー | 利用可能（ゲートウェイは参照実装で、偽のサーバ、エージェント、クライアントと、公式のMCPとA2AのSDKで試験している） |
 | 検証メソッド `model_check` / `simulation` / `proof` | 未対応（未対応である旨を明示的に報告） |
