@@ -355,6 +355,10 @@ class SimIR:
     # 0.1` with `norms: 0.1`). Not serialized: the fields of Appendix J
     # (J.10) are part of the serialized IR only when it is set.
     grounding_extension: bool = False
+    # Purpose extension (Appendix M, M.9): sources, interests and the
+    # interests and basis of every norm. Absent from the serialized IR when
+    # the file does not declare `purpose: 0.1` with `norms: 0.1`.
+    purpose: Any = None
     # Regime bindings (`sos.regimes:`, Appendix A, A.7.1): one entry per
     # regime, {name, parameters, active_contracts, suspended_contracts}, or
     # None when the block breaks a rule. Serialized only for a file that has

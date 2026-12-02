@@ -1392,6 +1392,11 @@ def _build_sos(data: dict) -> SoSDefinition:
     from .amendment import read_raw as _read_amendment
     sos.amendment = _read_amendment(sos_data)
 
+    # Purpose extension (Appendix M): likewise, interpreted only when
+    # `purpose: 0.1` is declared with `norms: 0.1` (M-0, M-1).
+    from .purpose import read_raw as _read_purpose
+    sos.purpose = _read_purpose(sos_data)
+
     return sos
 
 

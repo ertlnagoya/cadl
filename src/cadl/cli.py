@@ -624,6 +624,27 @@ def main(argv: list[str] | None = None) -> int:
     nidx_cmd.add_argument("--format", choices=["text", "json"], default="text",
                           help="Output format (default: text)")
 
+    # purpose-report and purpose-impact commands (purpose extension, Appendix M)
+    prep_cmd = subparsers.add_parser("purpose-report",
+        help="Report the interests the norms serve and the basis they rest on "
+             "(purpose 0.1, Appendix M, M.6)")
+    prep_cmd.add_argument("file", type=Path,
+                          help="CADL file that declares norms: 0.1 and purpose: 0.1")
+    prep_cmd.add_argument("--format", choices=["text", "json"], default="text",
+                          help="Output format (default: text)")
+    pimp_cmd = subparsers.add_parser("purpose-impact",
+        help="List the norms, interests, benchmarks and amendable parameters that a "
+             "change of a source may affect (purpose 0.1, Appendix M, M.8)")
+    pimp_cmd.add_argument("file", type=Path,
+                          help="CADL file that declares norms: 0.1 and purpose: 0.1")
+    pimp_cmd.add_argument("--source", required=True, metavar="ID",
+                          help="A source declared under sources:")
+    pimp_cmd.add_argument("--provision", default=None, metavar="TEXT",
+                          help="Only the provisions that begin with TEXT, or that TEXT "
+                               "begins with (default: the whole source)")
+    pimp_cmd.add_argument("--format", choices=["text", "json"], default="text",
+                          help="Output format (default: text)")
+
     # model-export command (stochastic extension, Appendix H)
     mexp_cmd = subparsers.add_parser("model-export",
         help="Export the model: block (stochastic 0.1) to PRISM, one model file "
@@ -774,6 +795,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_amend_diff(args)
     elif args.command == "norms-indices":
         return _cmd_norms_indices(args)
+    elif args.command in ("purpose-report", "purpose-impact"):
+        return _cmd_purpose(args)
     elif args.command == "model-export":
         return _cmd_model_export(args)
     elif args.command == "model-check":
@@ -1350,6 +1373,9 @@ def _ir_to_dict(ir) -> dict:
     # Likewise the addition of the amendment extension (Appendix K, K.8).
     if d.get("amendment") is None:
         d.pop("amendment", None)
+    # Likewise the addition of the purpose extension (Appendix M, M.9).
+    if d.get("purpose") is None:
+        d.pop("purpose", None)
     return d
 
 
@@ -1778,6 +1804,50 @@ def _cmd_norms_indices(args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
         print(format_report_text(result))
+    return 0
+
+
+def _cmd_purpose(args: argparse.Namespace) -> int:
+    """`cadl purpose-report` and `cadl purpose-impact` (Appendix M). Exit
+    status: 0 when there is something to report (warnings of M-6 to M-13 do
+    not fail), 2 on a usage error: no file, a parse or type-check error, a
+    file that does not declare purpose 0.1 with norms 0.1, or a source that
+    is not declared."""
+    from .parser import parse_file
+    from .purpose import (PurposeError, format_impact_text, format_report_text, impact,
+                          report)
+    from .type_checker import type_check
+
+    path = args.file
+    if not path.exists():
+        print(f"Error: File not found: {path}", file=sys.stderr)
+        return 2
+    try:
+        sos = parse_file(path)
+    except Exception as e:
+        print(f"Parse error: {e}", file=sys.stderr)
+        return 2
+    check = type_check(sos)
+    if not check.ok:
+        print(f"Error: {path} has {len(check.errors)} type-check error(s):", file=sys.stderr)
+        for error in check.errors:
+            print(f"  {error}", file=sys.stderr)
+        return 2
+    try:
+        if args.command == "purpose-report":
+            result = {"file": str(path), **report(sos)}
+            text = format_report_text
+        else:
+            result = {"file": str(path), **impact(sos, args.source, args.provision)}
+            text = format_impact_text
+    except PurposeError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
+    if args.format == "json":
+        import json
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        print(text(result))
     return 0
 
 

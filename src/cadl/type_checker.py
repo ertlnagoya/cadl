@@ -18,6 +18,8 @@ Checks performed (per spec §6.2.2):
    file declares `grounding: 0.1` (which requires `norms: 0.1`)
 11. Amendment static semantics, rules K-1 to K-13 (Appendix K §K.6), when
    the file declares `amendment: 0.1`
+12. Purpose static semantics, rules M-0 to M-13 (Appendix M §M.5), when the
+   file declares `purpose: 0.1` (which requires `norms: 0.1`)
 """
 
 from __future__ import annotations
@@ -69,7 +71,8 @@ SIM_TARGETS = ("unity", "go")
 # Extensions this processor implements, with the versions it knows
 KNOWN_EXTENSIONS = {"sos-dsl": ("0.1",), "norms": ("0.1",), "agents": ("0.1",),
                     "stochastic": ("0.1",), "games": ("0.1",),
-                    "grounding": ("0.1",), "amendment": ("0.1",)}
+                    "grounding": ("0.1",), "amendment": ("0.1",),
+                    "purpose": ("0.1",)}
 
 
 @dataclass
@@ -324,7 +327,19 @@ class TypeChecker:
         self._check_stochastic_model(sos)
         self._check_grounding(sos)
         self._check_amendment(sos)
+        self._check_purpose(sos)
         return self.result
+
+    # --- Purpose extension (Appendix M, M.5) ---
+
+    def _check_purpose(self, sos: SoSDefinition) -> None:
+        """Rules M-1 to M-13, when the file declares `purpose: 0.1` with
+        `norms: 0.1`; one warning for an undeclared use of the keys (M-0)."""
+        from .purpose import check
+        add = {"error": self.result.add_error, "warning": self.result.add_warning,
+               "info": self.result.add_info}
+        for level, message in check(sos):
+            add[level](message, sos.loc)
 
     # --- Amendment extension (Appendix K, K.6) ---
 

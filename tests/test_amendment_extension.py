@@ -114,9 +114,9 @@ class TestExamples:
 class TestWithoutTheExtension:
     @pytest.mark.parametrize("path", sorted(EX.glob("*.cadl")), ids=lambda p: p.name)
     def test_other_examples_have_no_ir_addition(self, path):
-        if path.name.startswith("amendment_"):
-            pytest.skip("uses the extension")
         sos = parse_file(path)
+        if ("amendment", "0.1") in sos.extensions:
+            pytest.skip("uses the extension")
         assert sos.amendment is None
         assert "amendment" not in _ir_to_dict(lower_to_ir(sos))
         assert not any("K-" in str(m) for m in type_check(sos).warnings)
