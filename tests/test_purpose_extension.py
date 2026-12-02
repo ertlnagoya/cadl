@@ -275,6 +275,9 @@ def test_amend_diff_example():
         ["answer_call", "relay_directive"]
     assert kinds(r).count("interest_coverage") == 2
     assert "source_added" in kinds(r)
+    # findings on sources are defined in M.7, not M.11
+    assert all(f["text"].endswith("(Appendix M, M.7)") for f in r["findings"]
+               if f["kind"].startswith("source_"))
     # the keys of the extension are not compared by K.7: only the added norm
     # and the changed effects are structural changes
     structural = [f["location"] for f in r["findings"] if f["kind"] == "structural_change"]
@@ -307,6 +310,7 @@ def test_source_changed_is_reported():
     r = diff_versions(parse_file(V1), new)
     assert [f["location"] for f in r["findings"] if f["kind"] == "source_changed"] == \
         ["sources.ccr13_av_2026"]
+    assert all("M.11" not in f["text"] for f in r["findings"])
 
 
 def test_amend_diff_without_the_extension_is_unchanged():
