@@ -649,14 +649,14 @@ def diff_findings(old: SoSDefinition, new: SoSDefinition) -> list:
                 f"change of interpretation or of the model; record why (Appendix L)")
     for sid in b.sources:
         if sid not in a.sources:
-            add("info", "source_added", "M.11", f"sources.{sid}", "a source is added")
+            add("info", "source_added", "M.7", f"sources.{sid}", "a source is added")
         elif a.sources[sid] != b.sources[sid]:
-            add("warning", "source_changed", "M.11", f"sources.{sid}",
+            add("warning", "source_changed", "M.7", f"sources.{sid}",
                 "the declaration of the source changes; a source is one version of a "
                 "document, so a new version is declared as a new source")
     for sid in a.sources:
         if sid not in b.sources:
-            add("info", "source_removed", "M.11", f"sources.{sid}", "a source is removed")
+            add("info", "source_removed", "M.7", f"sources.{sid}", "a source is removed")
     return out
 
 
