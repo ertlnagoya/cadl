@@ -6,6 +6,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Amendment extension (Appendix K): an amendable parameter may carry
+  `basis:` of the purpose extension (Appendix M, M.3). `cadl check`
+  rejected it with K-1 (unknown key), so `cadl purpose-impact` could
+  never list a parameter by its basis. Without `purpose: 0.1` the key
+  gets the warning M-0, as on contracts, norms and metrics.
+
 ## [0.3.52] — 2026-12-03
 
 ### Added
