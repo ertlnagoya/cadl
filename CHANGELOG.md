@@ -6,6 +6,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.52] — 2026-12-03
+
 ### Added
 
 - Purpose extension (Appendix M, `purpose: 0.1`, requires `norms: 0.1`):
