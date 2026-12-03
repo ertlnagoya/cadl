@@ -239,6 +239,35 @@ def test_impact_follows_delegation():
     assert r["norms"] == ["suspend", "cease_operation"]
 
 
+PARAM_AT = "        at: [contracts.EMERGENCY_GEOFENCE.norms.relay_directive.deadline]\n"
+PARAM_BASIS = PARAM_AT + "        basis:\n          - { source: veh38751_ab1777, provision: \"(z)\" }\n"
+
+
+def test_parameter_takes_a_basis():
+    # M.3 adds basis: to an amendable parameter of K.3: K-1 accepts it, and
+    # purpose-impact lists the parameter when its basis matches.
+    src = variant((PARAM_AT, PARAM_BASIS))
+    r = type_check(parse(src))
+    assert r.ok, [str(e) for e in r.errors]
+    assert not [w for w in r.warnings if "Appendix M" in str(w)]
+    assert M.impact(parse(src), "veh38751_ab1777", "(z)")["parameters"] == ["geofence_deadline"]
+
+
+def test_parameter_basis_without_the_declaration_is_m0():
+    src = variant((PARAM_AT, PARAM_BASIS), ("    - purpose: 0.1\n", ""))
+    assert type_check(parse(src)).ok
+    assert len(rule(src, "M-0")) == 1
+
+
+def test_parameter_basis_is_not_a_change_of_the_rules():
+    r = diff_versions(parse_file(V1), parse(variant((PARAM_AT, PARAM_BASIS),
+                                                   ('  version: "1"\n', '  version: "1a"\n'),
+                                                   ('effective: { at: "2026-07-01" }',
+                                                    'effective: { at: "2026-08-01" }'))))
+    assert r["ok"]
+    assert not [f for f in r["findings"] if f["kind"] in ("structural_change", "unexplained_change")]
+
+
 def test_impact_unknown_source():
     with pytest.raises(M.PurposeError):
         M.impact(parse_file(V1), "nope")

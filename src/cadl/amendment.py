@@ -55,8 +55,10 @@ _BLOCK_KEYS = ("previous", "reverts", "versioning", "effective", "transitional",
 _VERSIONING_KEYS = ("scheme", "period_step")
 VERSION_SCHEMES = ("dotted", "integer")
 _LAYER_KEYS = ("decided_by", "procedure", "quorum", "voters")
+# `basis:` is added to a parameter by the purpose extension (Appendix M,
+# M.3); without `purpose: 0.1` it gets the warning M-0 and is not read.
 _PARAM_KEYS = ("id", "layer", "value", "min", "max", "step", "max_steps", "unit", "safety",
-               "at", "decision") + _LAYER_KEYS
+               "at", "decision", "basis") + _LAYER_KEYS
 _TRANSITIONAL_KEYS = ("default", "contracts")
 _TRANSITIONAL_ENTRY_KEYS = ("contract", "rule", "in_states")
 _DECISION_KEYS = ("id", "ref", "kind", "text")
