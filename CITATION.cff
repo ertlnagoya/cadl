@@ -4,8 +4,8 @@ title: "CADL: Contract Architecture Description Language"
 type: software
 authors:
   - name: "ERTL, Graduate School of Informatics, Nagoya University"
-version: 0.3.51
-date-released: 2026-12-01
+version: 0.3.52
+date-released: 2026-12-03
 license: Apache-2.0
 repository-code: "https://github.com/ertlnagoya/cadl"
 url: "https://www.ertl.jp/cadl-spec/"

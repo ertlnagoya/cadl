@@ -1,3 +1,3 @@
 """CADL: Contract Architecture Description Language"""
 
-__version__ = "0.3.51"
+__version__ = "0.3.52"
