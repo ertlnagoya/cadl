@@ -6,6 +6,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.53] — 2026-12-04
+
 ### Fixed
 
 - Amendment extension (Appendix K): an amendable parameter may carry
