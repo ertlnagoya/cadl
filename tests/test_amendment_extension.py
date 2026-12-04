@@ -361,6 +361,7 @@ class TestAmendDiff:
         new = edit(V2, ("effective: { period: 2 }", "effective: { period: 1 }"))
         r = diff(V1, new, tmp_path)
         assert "effective_not_later" in kinds(r)
+        assert has(r["errors"], "takes effect at period 1, not after the old one (period 1)")
 
     def test_previous_mismatch(self, tmp_path):
         new = edit(V2, ('previous: "1"', 'previous: "0"'))
@@ -623,9 +624,12 @@ class TestReview:
         new = edit(V2, ("effective: { period: 2 }", 'effective: { at: "1999-01-01" }'))
         r = diff(V1, new, tmp_path)
         assert r["ok"] and "effective_not_comparable" in kinds(r, "warning")
+        assert has([f["text"] for f in r["findings"]], "takes effect at period 1 and the new one at 1999-01-01")
         old_at = edit(V1, ("effective: { period: 1 }", 'effective: { at: "2026-12-01" }'))
         r = diff(old_at, new, tmp_path)
         assert "effective_not_later" in kinds(r)
+        assert has(r["errors"], "takes effect at 1999-01-01, not after the old one (2026-12-01)")
+        assert not has(r["errors"], "at at")
         new_none = edit(V2, ("    effective: { period: 2 }\n", ""))
         r = diff(V1, new_none, tmp_path)
         assert r["ok"] and "no_effective" in kinds(r, "info")
