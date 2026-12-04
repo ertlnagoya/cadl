@@ -568,6 +568,12 @@ def _iso_utc(text: str) -> str:
     return text
 
 
+def _when(form: str, value: Any) -> str:
+    """An effective time as the messages write it: ``period 2`` for a
+    period, the time itself for ``at:``."""
+    return f"period {value}" if form == "period" else f"{value}"
+
+
 def _time_order(text: str):
     """A key that orders time points; dates count as midnight UTC, and a
     date-time without an offset as UTC."""
@@ -1649,12 +1655,12 @@ def diff_versions(old: SoSDefinition, new: SoSDefinition,
             if not later:
                 findings.append(_finding(
                     "error", "effective_not_later",
-                    f"the new version takes effect at {kn} {vn}, not after the old one "
-                    f"({ko} {vo})"))
+                    f"the new version takes effect at {_when(kn, vn)}, not after the old one "
+                    f"({_when(ko, vo)})"))
         else:
             findings.append(_finding(
                 "warning", "effective_not_comparable",
-                f"the old version takes effect from {ko} {vo} and the new one from {kn} {vn}; "
+                f"the old version takes effect at {_when(ko, vo)} and the new one at {_when(kn, vn)}; "
                 f"a period and a time cannot be compared, so their order is not checked"))
     _check_versioning(oa, na, findings)
 
