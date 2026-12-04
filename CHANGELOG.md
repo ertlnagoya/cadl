@@ -6,12 +6,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.54] — 2026-12-04
+
 ### Fixed
 
-- `cadl amend-diff`: the errors and warnings about effective times
-  wrote the key of `effective:` as a word, so a date read "takes
-  effect at at 2026-07-01". They now write `period 2` for a period and
-  the time itself for `at:`.
+- `cadl amend-diff`: the error `effective_not_later` and the warning
+  `effective_not_comparable` put the key of `effective:` before its
+  value, so a date read "takes effect at at 2026-07-01". They now write
+  `period 2` for a period and the time itself for `at:`.
 
 ## [0.3.53] — 2026-12-04
 
