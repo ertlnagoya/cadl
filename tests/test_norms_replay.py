@@ -152,3 +152,116 @@ def test_keep_writes_the_monitors(tmp_path):
 def test_a_target_named_twice_runs_once():
     r = replay_files(EXAMPLE, [VIOLATED], targets=["python", "python"])
     assert r["summary"] == {"python": {"same": 1, "different": 0, "refused": 0}}
+
+
+# --- versions of a run (Appendix K, K.11) -----------------------------------------------
+
+V1 = ROOT / "examples" / "amendment_norms_v1.cadl"
+V2 = ROOT / "examples" / "amendment_norms_v2.cadl"
+AMEND = [ROOT / "examples" / "traces" / "amendment_norms_v1_a_switch.jsonl",
+         ROOT / "examples" / "traces" / "amendment_norms_v1_b_keep.jsonl"]
+
+
+def _hour():
+    from cadl.norms_eval import TimeBase
+    return TimeBase(period=3600)
+
+
+def test_name_versions_by_the_effective_times():
+    from cadl.norms_eval import VersionChain, load_version, version_info
+    from cadl.norms_replay import name_versions
+    chain = VersionChain([version_info(load_version(p)) for p in (V1, V2)], _hour())
+    lines = AMEND[0].read_text(encoding="utf-8").splitlines()
+    named = [json.loads(x).get("version") for x in name_versions(lines, chain)]
+    assert named == [None, "2", None, None]            # t=3600 starts period 2
+    late = ['{"t": 3700, "bindings": {"i": 1}}', '{"t": 3710}']
+    assert [json.loads(x).get("version") for x in name_versions(late, chain)] == ["2", None]
+
+
+def test_python_monitor_with_versions_and_a_period():
+    proc = _cli(str(V1), "--version", str(V2), "--period", "3600s",
+                *[x for t in AMEND for x in ("--trace", str(t))], "-t", "python",
+                "--format", "json")
+    assert proc.returncode == 0, proc.stderr
+    r = json.loads(proc.stdout)
+    assert r["versions"] == [str(V2)]
+    assert r["summary"] == {"python": {"same": 2, "different": 0, "refused": 0}}
+    # the switch shortens the deadline of pick_up to 90 s: violated in trace a
+    assert r["traces"][0]["norms_eval"]["pick_up"] == "violated"
+    assert r["traces"][1]["norms_eval"]["pick_up"] == "fulfilled"
+
+
+@needs_opa
+def test_opa_monitor_with_versions_and_a_period(tmp_path):
+    r = replay_files(V1, AMEND, targets=["opa"], version_paths=[V2], base=_hour(),
+                     keep=str(tmp_path / "k"))
+    assert r["ok"] and r["summary"]["opa"]["same"] == 2, r
+    sent = json.loads((tmp_path / "k" / "opa" / "run" / "input.json").read_text())
+    assert [o.get("version") for o in sent["traces"][0]["obs"]] == [None, "2", None, None]
+
+
+@needs_evm
+def test_solidity_monitor_with_versions_on_an_evm():
+    r = replay_files(V1, AMEND, targets=["solidity"], version_paths=[V2], base=_hour())
+    assert r["ok"] and r["summary"]["solidity"]["same"] == 2, r
+
+
+@needs_opa
+def test_a_monitor_with_versions_that_differs_is_reported(monkeypatch):
+    """Version 2 of the monitor has a deadline of 60 s, the file 90 s."""
+    from cadl.norms_eval import load_version
+    text = V2.read_text(encoding="utf-8")
+    other = parse(text.replace("deadline: 90s", "deadline: 60s").replace("value: 90s",
+                                                                        "value: 60s"))
+    real = cadl.codegen.norms_monitors
+    monkeypatch.setattr(cadl.codegen, "norms_monitors",
+                        lambda sos, target, versions=None: real(sos, target, [other]))
+    assert load_version(V2)                              # the file itself is valid
+    r = replay_files(V1, AMEND[:1], targets=["opa"], version_paths=[V2], base=_hour())
+    e = r["traces"][0]["targets"]["opa"]
+    assert not r["ok"] and e["status"] == "different"
+    assert e["difference"]["step"] == 2
+    assert e["difference"]["expected"]["next_deadline"] == 3640.0
+    assert e["difference"]["monitor"]["next_deadline"] == 3610.0
+
+
+@needs_opa
+def test_versions_with_regimes(tmp_path):
+    """Versions whose regimes take the contract out of force: the trace
+    names the version and the regime; the reference is the Python monitor
+    with run_versions."""
+    from tests.test_regime_runtime import _with_regimes
+    a, b = tmp_path / "v1.cadl", tmp_path / "v2.cadl"
+    a.write_text(_with_regimes(V1, "DELIVERY_SLA"), encoding="utf-8")
+    b.write_text(_with_regimes(V2, "DELIVERY_SLA"), encoding="utf-8")
+    frozen = tmp_path / "frozen.jsonl"
+    frozen.write_text("\n".join([
+        '{"t": 0, "bindings": {"i": 1}}', '{"t": 10, "regime": "STORM"}',
+        '{"t": 20, "state": "PickedUp"}', '{"t": 30, "version": "2"}',
+        '{"t": 40, "regime": "NORMAL"}', '{"t": 45, "end": false}']) + "\n", encoding="utf-8")
+    violated = tmp_path / "violated.jsonl"
+    violated.write_text("\n".join([
+        '{"t": 0, "bindings": {"i": 1}}', '{"t": 100}', '{"t": 110, "regime": "STORM"}',
+        '{"t": 120, "version": "2"}', '{"t": 130, "end": true}']) + "\n", encoding="utf-8")
+    r = replay_files(a, [frozen, violated], targets=["python", "opa"], version_paths=[b])
+    assert r["regimes"] and r["ok"], r
+    assert r["summary"]["opa"] == {"same": 2, "different": 0, "refused": 0}
+    assert r["traces"][1]["norms_eval"]["pick_up"] == "violated"
+
+
+@needs_opa
+def test_regimes_that_all_have_the_contract_in_force(tmp_path):
+    """The monitor is that of the file without regimes: (regime_data);
+    norms-replay leaves out the key "regime" of the trace for it."""
+    from tests.test_regime_runtime import _with_regimes
+    path = tmp_path / "all.cadl"
+    path.write_text(_with_regimes(EXAMPLE, "DELIVERY_SLA").replace(
+        "suspended: [DELIVERY_SLA]", "active: [DELIVERY_SLA]"), encoding="utf-8")
+    trace = tmp_path / "storm.jsonl"
+    lines = VIOLATED.read_text(encoding="utf-8").splitlines()
+    first = json.loads(lines[0])
+    first["regime"] = "STORM"
+    trace.write_text("\n".join([json.dumps(first)] + lines[1:]) + "\n", encoding="utf-8")
+    r = replay_files(path, [trace], targets=["python", "opa"])
+    assert not r["regimes"] and r["ok"], r
+    assert r["summary"]["opa"]["same"] == 1

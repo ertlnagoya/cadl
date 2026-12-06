@@ -819,7 +819,9 @@ opa eval -d norms_monitor_delivery_sla.rego -i input.json 'data.cadl.norms_monit
 
 ### 生成したモニタでトレースを再生する
 
-`cadl norms-replay FILE --trace T [--trace T ...]` は、1つの契約（`--contract`）の規範モニタをターゲット python、opa、solidity のそれぞれについて生成し、各トレースで動かして、報告を `cadl norms-eval` のエンジンと比べます。Pythonモニタ（`norms_monitor.py`）はそれ自身のコマンドラインで動かし、終了時の判定を比べます。Regoモニタは `opa eval` で（ドライバのポリシーがステップをつなぎます）、Solidityモニタはsolcでコンパイルし、EVM（eth-tester経由のpy-evm。別のPython）で動かします。この2つは観測ごとに、各規範の状態と判定、`assume:` と `guarantee:` の項目、違反、制度的事象、権限のない行為、行使された権能、変化、次の期限を比べ、終了時の報告も比べます。`regimes:` を持つファイルの契約にはレジームに従うモニタを使い、トレースはレジームを指定できます。版（`--version`）は扱いません。
+`cadl norms-replay FILE --trace T [--trace T ...]` は、1つの契約（`--contract`）の規範モニタをターゲット python、opa、solidity のそれぞれについて生成し、各トレースで動かして、報告を `cadl norms-eval` のエンジンと比べます。Pythonモニタ（`norms_monitor.py`）はそれ自身のコマンドラインで動かし、終了時の判定を比べます。Regoモニタは `opa eval` で（ドライバのポリシーがステップをつなぎます）、Solidityモニタはsolcでコンパイルし、EVM（eth-tester経由のpy-evm。別のPython）で動かします。この2つは観測ごとに、各規範の状態と判定、`assume:` と `guarantee:` の項目、違反、制度的事象、権限のない行為、行使された権能、変化、次の期限を比べ、終了時の報告も比べます。`regimes:` を持つファイルの契約にはレジームに従うモニタを使い、トレースはレジームを指定できます。
+
+`--version OTHER`（繰り返し可。amendment 0.1、付録K、K.11）を指定すると、`cadl codegen --version` と同じようにモニタを生成し、norms-evalはその実行のバージョンを適用します。観測は、キー `version` で効力のあるバージョンを指定します。RegoとSolidityのモニタは発効時刻を知らず、バージョンは呼び出し側が指定します。norms-evalと同じく `--period`、`--origin`、`--epoch` を与えると、norms-replayがその呼び出し側になり、発効時刻によって効力のあるバージョンが変わる観測に `version` を加えます。Pythonモニタとnorms-evalは時間の基準を自分で扱います。観測ごとの報告は、バージョンを適用したnorms-evalのエンジンと比べます。`regimes:` を持つバージョンでは、他のバージョンを与えたPythonモニタ（`--run-version`）と比べます。`assume:` や `guarantee:` の項目を除くモニタは、バージョンを指定したときは動かしません。
 
 トレースとターゲットごとの結果は、`same`、`different`（報告が最初に食い違った観測と、そこでのnorms-evalとモニタの報告）、`refused` のいずれかです。`refused` は、モニタが受け取らないもの（値としてのリストやオブジェクト。solidityでは小数点以下7桁以上の数。マイクロ秒より細かい時刻など）がトレースにある場合です。norms-evalが読む観測をモニタが実行時に拒んだ場合は `different` とします。norms-evalが拒むトレースは、その旨を報告して再生しません。
 
@@ -829,6 +831,8 @@ opa eval -d norms_monitor_delivery_sla.rego -i input.json 'data.cadl.norms_monit
 cadl norms-replay examples/norms_robot_delivery.cadl \
   --trace examples/traces/norms_robot_delivery_a_fulfilled.jsonl \
   --trace examples/traces/norms_robot_delivery_c_violated.jsonl --evm-python venv-evm/bin/python
+cadl norms-replay examples/amendment_norms_v1.cadl --version examples/amendment_norms_v2.cadl \
+  --period 3600s --trace examples/traces/amendment_norms_v1_a_switch.jsonl
 ```
 
 ### 制度パラメータの根拠付け（grounding 0.1）
@@ -1251,7 +1255,7 @@ tests/
   test_norms_monitor.py  生成した規範モニタと `cadl norms-eval` の比較（サンプル、記録したケース、ランダムなトレース）
   norms_monitor_cases.py そのために test_norms_eval.py のケースを記録するpytestプラグイン
   test_norms_monitor_targets.py  OPAとSolidityのターゲットの規範モニタと `cadl norms-eval` の比較
-  norms_targets_support.py       版のある場合の参照（ほかは cadl/norms_replay.py）
+  norms_targets_support.py       cadl/norms_replay.py の参照を名前で渡す
   test_norms_replay.py           `cadl norms-replay`
   conftest.py                    test_norms_eval.py のケースをセッションごとに一度記録する
   test_name_resolution.py 生成コードでのアクター／状態変数の解決

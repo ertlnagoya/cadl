@@ -17,10 +17,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   `CADL_EVM_PYTHON`) after every observation. Each trace is `same`,
   `different` (with the first observation that differs) or `refused`
   (what the monitor does not take, such as a number with more than six
-  decimals for solidity). Contracts with `regimes:` are supported;
-  versions are not. The reference, the OPA driver and the EVM driver of
-  the tests moved from `tests/` to `cadl/norms_replay.py` and
-  `cadl/norms_evm_driver.py`.
+  decimals for solidity). Contracts with `regimes:` are supported, and
+  so are the versions of a run (`--version`, with `--period`, `--origin`
+  and `--epoch`): norms-replay names the version in force for the Rego
+  and Solidity monitors where the effective times change it. The
+  references, the OPA driver and the EVM driver of the tests moved from
+  `tests/` to `cadl/norms_replay.py` and `cadl/norms_evm_driver.py`.
 
 ## [0.3.54] — 2026-12-04
 

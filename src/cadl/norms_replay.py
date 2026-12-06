@@ -16,10 +16,13 @@ what they report with the engine of `cadl norms-eval`:
   (cadl/norms_evm_driver.py, which does not import cadl); the same
   comparison after every observation, from the calls and their logs.
 
-`reference` and `reference_regimes` give the expected reports: the engine
-of norms-eval run one observation at a time, as the Python monitor does.
-The tests of the targets (tests/test_norms_monitor_targets.py,
-tests/test_regime_targets.py) use the same functions.
+`reference`, `reference_regimes` and `reference_versions` give the
+expected reports: the engine of norms-eval run one observation at a time,
+as the Python monitor does. For the versions of a run with regimes
+(Appendix K, K.11) `reference_monitor` gives them from the norms monitor of
+the Python target with run_versions. The tests of the targets
+(tests/test_norms_monitor_targets.py, tests/test_regime_targets.py,
+tests/test_version_targets.py) use the same functions.
 """
 
 from __future__ import annotations
@@ -648,6 +651,311 @@ def sol_results(raw: list, runs: list, ids: list, skip: set = frozenset()) -> li
     return out
 
 
+# --- versions of a run (Appendix K, K.11) -------------------------------------------------
+
+def _vmarks(eng) -> dict:
+    """The marks of the norms monitor of the Python target (its _marks): the
+    norms by id, the items by identity, with their positions."""
+    out = {"norms": {x.d.id: [x.state, x.verdict] for x in eng.norms}}
+    for key in ("assume", "guarantee"):
+        out[key] = [(id(it), _item_mark(key, it)) for it in eng.items[key]]
+    return out
+
+
+def _vchanges(before: dict, eng) -> list:
+    """The changes as the norms monitor of the Python target reports them
+    (its _changes): a norm new in the version has no previous state, a
+    removed one no state; an item is followed by its identity."""
+    out = []
+    for x in eng.norms:
+        old = before["norms"].get(x.d.id, [None, None])
+        if old != [x.state, x.verdict]:
+            out.append(["norm", x.d.id, old[0], old[1], x.state, x.verdict])
+    ids = {x.d.id for x in eng.norms}
+    for nid, old in before["norms"].items():
+        if nid not in ids:
+            out.append(["norm", nid, old[0], old[1], None, None])
+    for key, kind in (("assume", "assumption"), ("guarantee", "guarantee")):
+        prev = dict(before[key])
+        for pos, it in enumerate(eng.items[key], start=1):
+            now = _item_mark(key, it)
+            old = prev.get(id(it), "pending")
+            if old != now:
+                out.append([kind, pos, old, now])
+    return sorted(out, key=json.dumps)
+
+
+def reference_versions(soses: list, lines: list, contract: str | None = None) -> dict:
+    """`reference` for the versions of a run (Appendix K, K.11): `soses`
+    are the versions (the first is the file of the monitor); the trace may
+    name the version in force with the key ``version``. The steps of the
+    norms monitor of the Python target with run_versions, from the engine of
+    `cadl norms-eval`; the changes as that monitor reports them."""
+    from .norms_eval import (
+        Trace, VersionChain, VersionTracker, _VersionEngine, parse_trace_versions,
+        run_version_trace, version_info,
+    )
+    chain = VersionChain([version_info(x) for x in soses])
+    cid = select_contract(soses[0], contract).id
+    try:
+        trace = parse_trace_versions(lines, chain=chain)
+        run_version_trace(cid, trace, chain, declared_actors)
+    except (TraceError, NormsEvalError) as e:
+        return {"error": str(e)}
+
+    def start(tracker, first):
+        info = chain.infos[tracker.start(first.t, getattr(first, "version", None))]
+        return info, next(c for c in info.sos.contracts if c.id == cid)
+
+    # the names of the quantities: those of the observations up to the end
+    probe_trace = parse_trace_versions(lines, chain=chain)
+    tracker = VersionTracker(chain, cid)
+    info, c0 = start(tracker, probe_trace.observations[0])
+    for o in probe_trace.observations:
+        o.amend = None
+    probe = _VersionEngine(c0, probe_trace, chain, tracker, declared_actors(info.sos))
+    probe.run()
+    trace = parse_trace_versions(lines, chain=chain)
+    obs = trace.observations
+    names: set = set()
+    for o in obs[:None if probe.ended_at is None else probe.ended_at + 1]:
+        names.update(o.values)
+    tracker = VersionTracker(chain, cid)
+    info, c0 = start(tracker, obs[0])
+    kept = Trace(observations=[], bindings=trace.bindings, request=trace.request)
+    eng = None
+    steps = []
+    nv = ne = nu = nt = 0
+    last = len(obs) - 1
+    for n, o in enumerate(obs):
+        o.amend = None
+        kept.observations.append(o)
+        if eng is None:
+            eng = _VersionEngine(c0, kept, chain, tracker, declared_actors(info.sos))
+            eng.ev.known = set(names)
+            before = {"norms": {x.d.id: ["inactive", "pending"] for x in eng.norms},
+                      "assume": [(id(i), "pending") for i in eng.items["assume"]],
+                      "guarantee": [(id(i), "pending") for i in eng.items["guarantee"]]}
+        elif eng.lifecycle is not None:
+            eng._fill_states(n)
+        ended = eng._step(n, n == last)
+        eng._finish_items()
+        snap = {
+            "norms": {x.d.id: [x.state, x.verdict] for x in eng.norms},
+            "assume": [_item_mark("assume", i) for i in eng.items["assume"]],
+            "guarantee": [_item_mark("guarantee", i) for i in eng.items["guarantee"]],
+            "violations": [[v["norm"], v["verdict"], v["reparation_activated"], v["transition"],
+                            v["severity"], v["sanction"]] for v in eng.violations[nv:]],
+            "events": [[e["name"], e["performer"]] for e in eng.inst_events[ne:]],
+            "unauthorised": [[u["act"], u["performer"]] for u in eng.unauthorised[nu:]],
+            "powers": [],
+            "changes": _vchanges(before, eng),
+            "next_deadline": _next_deadline(eng, o.t),
+            "ended": eng.ended_at is not None,
+        }
+        for entry in eng.timeline[nt:]:
+            if entry["kind"] == "power":
+                m = _POWER_RE.match(entry["text"])
+                snap["powers"].append([m.group(2), m.group(1), m.group(3)])
+        steps.append(snap)
+        before = _vmarks(eng)
+        nv, ne, nu = len(eng.violations), len(eng.inst_events), len(eng.unauthorised)
+        nt = len(eng.timeline)
+        if ended:
+            break
+    effects = sorted({e["effect"] for a in eng.amendments for e in a["effects"]})
+    return {"steps": steps, "quantities": sorted(names), "follows": tracker.follows,
+            "effects": effects}
+
+
+def python_monitor(soses: list, tmp: Path, name: str):
+    """(the norms monitor module of the Python target for the first version,
+    the models of the other versions) of a run."""
+    import importlib.util
+    from .codegen.norms_monitor_gen import build_model, generate_norms_monitor_module
+    tmp.mkdir(parents=True, exist_ok=True)
+    path = tmp / f"{name}.py"
+    path.write_text(generate_norms_monitor_module(soses[0]), encoding="utf-8")
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    models = [json.loads(json.dumps(build_model(s))) for s in soses[1:]]
+    return mod, models
+
+
+def _change(c: dict) -> list:
+    if c["kind"] == "norm":
+        return ["norm", c["id"], c["previous_state"], c["previous_verdict"], c["state"],
+                c["verdict"]]
+    field = "status" if c["kind"] == "assumption" else "verdict"
+    return [c["kind"], c["index"], c["previous"], c[field]]
+
+
+def reference_monitor(mod, models: list, lines: list, contract: str | None = None) -> dict:
+    """The steps of the norms monitor of the Python target with run_versions
+    (`mod`, `models`, see python_monitor) on a trace, observation by
+    observation, as reference_versions gives them; the end of the instance at
+    the last observation is part of its step. For versions with regimes,
+    which reference_versions does not take. {"error": text} when the
+    monitor refuses the trace (replay)."""
+    recs = records(lines)
+    try:
+        mod.replay(lines, contract, run_versions=models)
+    except Exception as e:                    # the trace is refused
+        return {"error": str(e), "never": "is not in force at any observation" in str(e)}
+    probe = mod.NormsMonitor(contract, run_versions=models)
+    count = 0
+    for rec in recs:
+        probe.observe(rec)
+        count += 1
+        if probe.ended:
+            break
+    trace = mod.parse_trace_versions(lines, chain=probe._chain,
+                                     bindings=mod.chain_regimes(probe._chain))
+    inside = trace.observations[:count]
+    names = sorted(inside[-1].values) if inside else []
+    m = mod.NormsMonitor(contract, quantities=inside[-1].values if inside else (),
+                         run_versions=models)
+    steps = []
+    counts = [0, 0, 0, 0]
+    last = len(recs) - 1
+
+    def snap(changes: list) -> dict:
+        eng = m._engine
+        if eng is None:
+            out = {"norms": {}, "assume": [], "guarantee": [], "violations": [], "events": [],
+                   "unauthorised": [], "powers": []}
+        else:
+            out = {
+                "norms": {x.d.id: [x.state, x.verdict] for x in eng.norms},
+                "assume": [_item_mark("assume", i) for i in eng.items["assume"]],
+                "guarantee": [_item_mark("guarantee", i) for i in eng.items["guarantee"]],
+                "violations": [[v["norm"], v["verdict"], v["reparation_activated"],
+                                v["transition"], v["severity"], v["sanction"]]
+                               for v in eng.violations[counts[0]:]],
+                "events": [[e["name"], e["performer"]] for e in eng.inst_events[counts[1]:]],
+                "unauthorised": [[u["act"], u["performer"]] for u in eng.unauthorised[counts[2]:]],
+                "powers": [],
+            }
+            for entry in eng.timeline[counts[3]:]:
+                if entry["kind"] == "power":
+                    p = _POWER_RE.match(entry["text"])
+                    out["powers"].append([p.group(2), p.group(1), p.group(3)])
+            counts[:] = [len(eng.violations), len(eng.inst_events), len(eng.unauthorised),
+                         len(eng.timeline)]
+        out["changes"] = sorted((_change(c) for c in changes), key=json.dumps)
+        out["next_deadline"] = _round(m.next_deadline()) if m.started else None
+        out["ended"] = m.ended
+        return out
+
+    out_steps = 0
+    for k, rec in enumerate(recs):
+        changes = m.observe(rec)
+        out_steps += 0 if m.in_force else 1
+        st = snap(changes)
+        if k == last and not m.ended and rec.get("end") is not False:
+            f = snap(m.end())
+            f["violations"] = st["violations"] + f["violations"]
+            for key in ("events", "unauthorised", "powers"):
+                f[key] = st[key] + f[key]
+            f["changes"] = _merge(st["changes"], f["changes"])
+            st = f
+        steps.append(st)
+        if m.ended:
+            break
+    tracker = m._tracker
+    return {"steps": steps, "quantities": names, "out": out_steps,
+            "follows": tracker is not None and tracker.follows != tracker.started,
+            "effects": sorted({e["effect"] for a in (m._engine.amendments if m._engine else [])
+                               for e in a["effects"]})}
+
+
+def name_versions(lines: list, chain) -> list:
+    """The lines with the key ``version`` where the version in force changes
+    by the effective times of `chain` (a VersionChain with a time base): the
+    part of the caller of the Rego and Solidity monitors, which do not know
+    the effective times (K.11). The first observation names its version
+    unless it is the first of the run."""
+    from .norms_eval import _version_in_force
+    out, current = [], None
+    for line in lines:
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        k = _version_in_force(chain, current, rec["t"], rec.get("version"))
+        if k != (0 if current is None else current):
+            rec["version"] = chain.infos[k].name
+            line = json.dumps(rec)
+        current = k
+        out.append(line)
+    return out
+
+
+def _seconds(x) -> str:
+    """A number of seconds of the time base as the command line of the
+    Python monitor takes it."""
+    from fractions import Fraction
+    x = Fraction(x)
+    return str(Decimal(x.numerator) / Decimal(x.denominator))
+
+
+def sol_run_versions(lines: list, quantities: list) -> dict:
+    """A trace that names versions (and regimes) as the calls of the
+    Solidity monitor: setRegime and setVersion before the observation that
+    names one."""
+    recs = records(lines)
+    run = sol_run([json.dumps({k: v for k, v in r.items() if k not in ("version", "regime")})
+                   for r in recs], quantities)
+    for st, rec in zip(run["steps"], recs):
+        for key in ("version", "regime"):
+            if key in rec:
+                st[key] = rec[key]
+    return run
+
+
+def _sol_snapshot_versions(r: dict) -> dict:
+    """A result of the EVM as a snapshot of reference_versions: the norms by
+    the ids the monitor has after the step; 255 is no state (a norm new in
+    the version, or removed by it)."""
+    if "error" in r:
+        return {"error": r["error"]}
+    states = STATES + [None] * (256 - len(STATES))
+    verdicts = VERDICTS + [None] * (256 - len(VERDICTS))
+    snap = sol_snapshot(dict(r, logs=[x for x in r["logs"] if x[0] != "NormChanged"]),
+                        r["ids"], set())
+    for name, vals in r["logs"]:
+        if name == "NormChanged":
+            snap["changes"].append(["norm", vals[1], states[vals[4]], verdicts[vals[5]],
+                                    states[vals[2]], verdicts[vals[3]]])
+    snap["changes"] = sorted(snap["changes"], key=json.dumps)
+    return snap
+
+
+def sol_results_versions(raw: list, runs: list) -> list:
+    """The EVM results of a monitor with versions as the snapshots `compare` reads."""
+    out = []
+    for results, run in zip(raw, runs):
+        snaps = [_sol_snapshot_versions(r) for r in results]
+        if run["steps"] and "finish" in run["steps"][-1] and len(results) == len(run["steps"]):
+            out.append({"steps": snaps[:-1], "finish": snaps[-1]})
+        else:
+            out.append({"steps": snaps, "finish": None})
+    return out
+
+
+def compare_never(refs: list, got: list) -> list:
+    """`compare`; for a trace that never has the contract in force and does
+    not end the instance (an error of the reference, which only the end of
+    the trace shows), the monitor reports nothing and refuses nothing."""
+    bad = []
+    for i, (r, g) in enumerate(zip(refs, got)):
+        if r.get("never") and (any(st.get("error") for st in g["steps"])
+                               or any(st["changes"] or st["ended"] for st in g["steps"])):
+            bad.append((i, "the monitor reports while the contract is never in force", g))
+    return bad + compare([{"steps": []} if r.get("never") else r for r in refs], got)
+
+
 # --- cadl norms-replay ------------------------------------------------------------------
 
 TARGETS = ("python", "opa", "solidity")
@@ -678,10 +986,14 @@ def _difference(ref: dict, bad: tuple) -> dict:
             "monitor": {key: have.get(key) for key in keys}}
 
 
-def _python_run(contract: str, trace: Path, out: Path) -> dict:
-    """The generated norms_monitor.py on its own command line."""
+def _python_run(contract: str, trace: Path, out: Path, models: list = (),
+                timing: list = ()) -> dict:
+    """The generated norms_monitor.py on its own command line; `models` are
+    the files of the models of the other versions of the run, `timing` the
+    options of its time base."""
+    extra = [x for m in models for x in ("--run-version", str(m))] + list(timing)
     proc = subprocess.run([sys.executable, "-I", str(out / "norms_monitor.py"), str(trace),
-                           "--contract", contract, "--format", "json"],
+                           "--contract", contract, "--format", "json", *extra],
                           capture_output=True, text=True)
     if proc.returncode not in (0, 1):
         return {"error": (proc.stderr or proc.stdout).strip()[-1000:]}
@@ -720,9 +1032,16 @@ def _check_evm(py: str | None) -> str | None:
 def replay_files(cadl_path, trace_paths: list, contract_id: str | None = None,
                  targets: list | None = None, opa: str | None = None,
                  solc: str | None = None, evm: str | None = None,
-                 keep: str | None = None) -> dict:
+                 keep: str | None = None, version_paths: list = (),
+                 base=None) -> dict:
     """Run the norms monitors that `cadl codegen` generates for one contract
     of a file on recorded traces and compare them with `cadl norms-eval`.
+    `version_paths` are the other versions of the run (Appendix K, K.11):
+    the monitors are generated with them (`cadl codegen --version`) and the
+    traces name the version in force with the key ``version``. With `base`,
+    the time base of the run (a TimeBase), norms-eval and the Python monitor
+    take it, and the Rego and Solidity monitors get the key ``version``
+    where the version in force changes by the effective times.
 
     For each trace and target the status is one of
       same        the monitor reports what norms-eval reports (python: the
@@ -738,6 +1057,7 @@ def replay_files(cadl_path, trace_paths: list, contract_id: str | None = None,
     """
     from .codegen import generate, norms_monitors
     from .codegen.norms_ir import regime_data
+    from .codegen.norms_monitor_gen import build_model
     from .codegen.opa.norms_monitor_rego import monitor_package
     from .codegen.solidity.norms_monitor_sol import monitor_name
     from .norms_eval import evaluate_files, load_version
@@ -747,7 +1067,27 @@ def replay_files(cadl_path, trace_paths: list, contract_id: str | None = None,
     sos = load_version(sos_path)
     contract = select_contract(sos, contract_id)
     cid = contract.id
-    regimes = regime_data(sos, contract) is not None
+    version_paths = [Path(v) for v in version_paths]
+    versions = [load_version(v) for v in version_paths]
+    regimes = any(regime_data(s, c) is not None for s in [sos] + versions
+                  for c in s.contracts if c.id == cid)
+    # a file with regimes: whose regimes all have the contract in force: the
+    # monitors are those of the file without the block, and do not take the
+    # key "regime" (codegen.norms_ir.regime_data)
+    from .norms_eval import regime_bindings
+    drop_regime = not regimes and any(regime_bindings(s) is not None for s in [sos] + versions)
+    if base is not None and not base.given:
+        base = None
+    chain = None
+    if versions and base is not None:
+        from .norms_eval import VersionChain, version_info
+        chain = VersionChain([version_info(s) for s in [sos] + versions], base)
+    timing: list = []
+    if base is not None:
+        if base.period is not None:
+            timing += ["--period", _seconds(base.period), "--origin", _seconds(base.origin)]
+        if base.epoch:
+            timing.append("--epoch")
     opa = opa or opa_binary()
     solc = solc or solc_binary()
     evm = _check_evm(evm or os.environ.get("CADL_EVM_PYTHON"))
@@ -761,8 +1101,13 @@ def replay_files(cadl_path, trace_paths: list, contract_id: str | None = None,
         lines = p.read_text(encoding="utf-8").splitlines()
         notes: list = []
         try:
-            ne = evaluate_files(sos_path, p, cid, (), None, notes)
+            ne = evaluate_files(sos_path, p, cid, version_paths, base, notes)
             ne_v = {n["id"]: n["verdict"] for n in ne["norms"]}
+            if chain is not None:
+                lines = name_versions(lines, chain)
+            if drop_regime:
+                lines = [json.dumps({k: v for k, v in json.loads(x).items() if k != "regime"})
+                         for x in lines if x.strip()]
         except TraceError as e:
             ne_v = {"error": f"trace error: {e}"}
         except NormsEvalError as e:
@@ -785,10 +1130,14 @@ def replay_files(cadl_path, trace_paths: list, contract_id: str | None = None,
                     info[t]["reason"] = "the python target wrote no norms_monitor.py"
                     continue
                 info[t] = {"ran": True, "monitor": str(out / "norms_monitor.py")}
+                models = []
+                for k, v in enumerate(versions, start=2):
+                    models.append(out / f"run_version_{k}.json")
+                    models[-1].write_text(json.dumps(build_model(v)), encoding="utf-8")
                 for tr in traces:
                     if "error" in tr["norms_eval"]:
                         continue
-                    r = _python_run(cid, Path(tr["trace"]), out)
+                    r = _python_run(cid, Path(tr["trace"]), out, models, timing)
                     if "error" in r:
                         tr["targets"][t] = {"status": "different", "difference": {
                             "step": None, "reason": "the monitor refused the trace",
@@ -802,13 +1151,18 @@ def replay_files(cadl_path, trace_paths: list, contract_id: str | None = None,
                                                            "monitor": r["verdicts"]}}
                 continue
 
-            ms = [x for x in norms_monitors(sos, t) if x["contract"] == cid]
+            ms = [x for x in norms_monitors(sos, t, versions or None) if x["contract"] == cid]
             if not ms:
                 info[t]["reason"] = "the target generates no norms monitor for the file"
                 continue
             m = ms[0]
             if m["text"] is None:
                 info[t]["reason"] = "no monitor for the contract: " + "; ".join(m["reasons"])
+                continue
+            if versions and m["left_out"]:
+                info[t]["reason"] = ("the monitor leaves out items, which are not compared "
+                                     "with versions: " + "; ".join(
+                                         f"{k} {p}: {r}" for k, p, _, r in m["left_out"]))
                 continue
             skip = {pos - 1 for key, pos, _, _ in m["left_out"] if key == "guarantee"}
             out = work / t
@@ -817,6 +1171,7 @@ def replay_files(cadl_path, trace_paths: list, contract_id: str | None = None,
             info[t] = {"ran": True, "monitor": str(out / m["file"]),
                        "left_out": [f"{k} {p}: {r}" for k, p, _, r in m["left_out"]]}
             jobs = []
+            pm = None
             for tr in traces:
                 if "error" in tr["norms_eval"]:
                     continue
@@ -830,8 +1185,17 @@ def replay_files(cadl_path, trace_paths: list, contract_id: str | None = None,
                                         "a number of the trace has more than six decimals, "
                                         "which the Solidity monitor does not take"}
                     continue
-                ref = (reference_regimes(sos, tr["lines"], cid, skip) if regimes
-                       else reference(sos, tr["lines"], cid, skip))
+                if versions and regimes:
+                    if pm is None:
+                        pm = python_monitor([sos] + versions, out / "reference",
+                                            f"cadl_replay_reference_{os.getpid()}_{id(out)}")
+                    ref = reference_monitor(*pm, tr["lines"], cid)
+                elif versions:
+                    ref = reference_versions([sos] + versions, tr["lines"], cid)
+                elif regimes:
+                    ref = reference_regimes(sos, tr["lines"], cid, skip)
+                else:
+                    ref = reference(sos, tr["lines"], cid, skip)
                 if "error" in ref:
                     tr["targets"][t] = {"status": "refused", "detail":
                                         "the reference of the observations cannot be computed: "
@@ -846,15 +1210,15 @@ def replay_files(cadl_path, trace_paths: list, contract_id: str | None = None,
                               refs, out / "run", opa=opa)
             else:
                 compiled = compile_solidity(m["text"], m["file"], out / "run", solc=solc)
-                runs = []
-                for tr, ref in jobs:
-                    conv = sol_run_regimes if regimes else sol_run
-                    runs.append(conv(tr["lines"], ref.get("quantities", [])))
+                conv = sol_run_versions if versions else sol_run_regimes if regimes else sol_run
+                runs = [conv(tr["lines"], ref.get("quantities", [])) for tr, ref in jobs]
                 raw = run_evm(compiled, f"Monitor.sol:{monitor_name(cid)}", runs, out / "run",
-                              ctor_args=2 if regimes else 1, evm=evm)
-                got = sol_results(raw, runs, [n.id for n in contract.norms], skip)
+                              ctor_args=2 if regimes or versions else 1, ids=bool(versions),
+                              evm=evm)
+                got = (sol_results_versions(raw, runs) if versions
+                       else sol_results(raw, runs, [n.id for n in contract.norms], skip))
             for (tr, ref), g in zip(jobs, got):
-                bad = compare([ref], [g])
+                bad = compare_never([ref], [g]) if versions else compare([ref], [g])
                 last = _last(g)
                 entry: dict = {"verdicts": _verdicts(last) if last and "norms" in last else None}
                 if not bad:
@@ -876,12 +1240,15 @@ def replay_files(cadl_path, trace_paths: list, contract_id: str | None = None,
     for tr in traces:
         del tr["lines"]
     ok = all(s["different"] == 0 for s in summary.values())
-    return {"file": str(sos_path), "contract": cid, "regimes": regimes, "targets": info,
+    return {"file": str(sos_path), "versions": [str(v) for v in version_paths],
+            "contract": cid, "regimes": regimes, "targets": info,
             "traces": traces, "summary": summary, "ok": ok}
 
 
 def format_text(result: dict) -> str:
     lines = [f"Contract {result['contract']} of {result['file']}"]
+    if result.get("versions"):
+        lines[0] += f" with the versions {', '.join(result['versions'])}"
     for t, i in result["targets"].items():
         if i["ran"]:
             extra = f" (left out: {'; '.join(i['left_out'])})" if i.get("left_out") else ""

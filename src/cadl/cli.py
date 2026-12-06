@@ -523,7 +523,11 @@ def main(argv: list[str] | None = None) -> int:
                     "the Python monitor from its own command line (the verdicts at the end), "
                     "the Rego monitor with opa eval and the Solidity monitor on an EVM "
                     "(py-evm in a separate Python) after every observation. A target whose "
-                    "tool is missing is not run.",
+                    "tool is missing is not run. With --version the monitors are generated "
+                    "as codegen --version generates them; an observation names the version "
+                    "in force with the key \"version\", or, with --period or --epoch, "
+                    "norms-replay names it for the opa and solidity monitors where the "
+                    "effective times change it (K.11).",
         epilog="Exit status: 0 when every monitor that ran reports what norms-eval reports "
                "(a refused trace does not fail), 1 when one differs, 2 on a usage error or "
                "when a target named with --target cannot run.")
@@ -533,6 +537,7 @@ def main(argv: list[str] | None = None) -> int:
                                "repeated")
     nrep_cmd.add_argument("--contract", default=None, metavar="ID",
                           help="Contract (default: the only one with norms)")
+    _add_version_options(nrep_cmd, "the file")
     nrep_cmd.add_argument("--target", "-t", action="append", choices=["python", "opa", "solidity"],
                           default=None,
                           help="Target to run; may be repeated (default: all three, each "
@@ -1539,7 +1544,8 @@ def _cmd_norms_replay(args: argparse.Namespace) -> int:
 
     try:
         result = replay_files(args.file, args.trace, args.contract, args.target, args.opa,
-                              args.solc, args.evm_python, args.keep)
+                              args.solc, args.evm_python, args.keep, args.version_files,
+                              _time_base(args))
     except (NormsEvalError, ReplayError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 2
