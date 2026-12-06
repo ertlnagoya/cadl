@@ -6,6 +6,22 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `cadl norms-replay FILE --trace T ...`: generates the norms monitor of
+  one contract for the targets python, opa and solidity, runs it on
+  recorded traces and compares what it reports with `cadl norms-eval`:
+  the Python monitor on its verdicts at the end, the Rego monitor (`opa
+  eval`) and the Solidity monitor (solc, and an EVM: eth-tester with
+  py-evm in a separate Python named by `--evm-python` or
+  `CADL_EVM_PYTHON`) after every observation. Each trace is `same`,
+  `different` (with the first observation that differs) or `refused`
+  (what the monitor does not take, such as a number with more than six
+  decimals for solidity). Contracts with `regimes:` are supported;
+  versions are not. The reference, the OPA driver and the EVM driver of
+  the tests moved from `tests/` to `cadl/norms_replay.py` and
+  `cadl/norms_evm_driver.py`.
+
 ## [0.3.54] — 2026-12-04
 
 ### Fixed

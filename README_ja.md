@@ -179,6 +179,10 @@ cadl norms-eval examples/norms_robot_delivery.cadl --trace examples/traces/norms
 cadl codegen examples/norms_robot_delivery.cadl -o /tmp/gen/robot_delivery_norms
 (cd /tmp/gen && python -m robot_delivery_norms.norms_monitor "$OLDPWD/examples/traces/norms_robot_delivery_a_fulfilled.jsonl" --format text)
 
+# codegen が生成するモニタ（python、opa、solidity）を同じトレースで動かし、観測ごとに norms-eval と比べる
+# （opa と solidity はそれぞれのツールが必要）
+cadl norms-replay examples/norms_robot_delivery.cadl --trace examples/traces/norms_robot_delivery_c_violated.jsonl
+
 # ある版から次の版への改正が規範に及ぼす効果
 cadl norms-diff examples/norms_amendment_v1.cadl examples/norms_amendment_v2.cadl
 
@@ -813,6 +817,20 @@ opa eval -d norms_monitor_delivery_sla.rego -i input.json 'data.cadl.norms_monit
 
 テスト（`tests/test_norms_monitor_targets.py`）は、Regoを `opa eval` で、SolidityをEVM（eth-testerとpy-evm。`CADL_EVM_PYTHON` で指定する別のPython。solcは `CADL_SOLC`、PATH、`~/.solcx` から）で実行し、入っていないものは飛ばします。サンプルのトレース、`tests/test_norms_eval.py` のトレース（OPA）、ランダムなトレースについて、観測ごとに、各規範の状態と判定、項目、違反、制度的イベント、権限のない行為を比較します。ランダムなトレースの数は `CADL_NORMS_TARGET_TRACES` で、EVMで実行する `tests/test_norms_eval.py` のトレースの数は `CADL_NORMS_EVM_CASES` で変えられます（既定はすべて）。CIのPython 3.12のジョブは、EVMのvenv（eth-testerとpy-evm）を作り、solc 0.8.24をpy-solc-xで取得するので、そこではEVMのテストがそのトレースのうち40本で動きます。EVMのvenvのバージョンは `tests/evm-constraints.txt` で固定し、`CADL_REQUIRE_EVM=1`（CIで設定）ではEVMがないときに飛ばさず失敗とします。cadl自体はこれらに依存しません。文字列リテラルやコメントを終わらせる文字を含むファイルの文字列がデータのままであることも確かめます。`scripts/norms_monitor_mutations.py` は、Solidityのモニタの時相的な部分を変えた変異体を時相的な内容のトレースで実行し、`cadl norms-eval` と同じ判定になる変異体を報告します（31個の変異体のうち、該当するものはありません）。
 
+### 生成したモニタでトレースを再生する
+
+`cadl norms-replay FILE --trace T [--trace T ...]` は、1つの契約（`--contract`）の規範モニタをターゲット python、opa、solidity のそれぞれについて生成し、各トレースで動かして、報告を `cadl norms-eval` のエンジンと比べます。Pythonモニタ（`norms_monitor.py`）はそれ自身のコマンドラインで動かし、終了時の判定を比べます。Regoモニタは `opa eval` で（ドライバのポリシーがステップをつなぎます）、Solidityモニタはsolcでコンパイルし、EVM（eth-tester経由のpy-evm。別のPython）で動かします。この2つは観測ごとに、各規範の状態と判定、`assume:` と `guarantee:` の項目、違反、制度的事象、権限のない行為、行使された権能、変化、次の期限を比べ、終了時の報告も比べます。`regimes:` を持つファイルの契約にはレジームに従うモニタを使い、トレースはレジームを指定できます。版（`--version`）は扱いません。
+
+トレースとターゲットごとの結果は、`same`、`different`（報告が最初に食い違った観測と、そこでのnorms-evalとモニタの報告）、`refused` のいずれかです。`refused` は、モニタが受け取らないもの（値としてのリストやオブジェクト。solidityでは小数点以下7桁以上の数。マイクロ秒より細かい時刻など）がトレースにある場合です。norms-evalが読む観測をモニタが実行時に拒んだ場合は `different` とします。norms-evalが拒むトレースは、その旨を報告して再生しません。
+
+ツール：`--opa`（既定はPATHの `opa`）、`--solc`（既定は `CADL_SOLC`、PATHの `solc`、`~/.solcx` の最新の0.8）、`--evm-python`（`eth-tester[py-evm]` を入れたPython。既定は `CADL_EVM_PYTHON`。`python -m venv venv-evm && venv-evm/bin/pip install -c tests/evm-constraints.txt "eth-tester[py-evm]" py-evm`）。`--target` を指定しない場合、ツールが見つからないターゲットは警告を出して除きます。`--target` で指定したターゲットが動かせない場合はエラーです。`--keep DIR` は生成したモニタと実行の入力をDIRに残します。終了コード：動かしたモニタがどれも食い違わなければ0、食い違えば1、使い方の誤りは2。
+
+```bash
+cadl norms-replay examples/norms_robot_delivery.cadl \
+  --trace examples/traces/norms_robot_delivery_a_fulfilled.jsonl \
+  --trace examples/traces/norms_robot_delivery_c_violated.jsonl --evm-python venv-evm/bin/python
+```
+
 ### 制度パラメータの根拠付け（grounding 0.1）
 
 根拠付け拡張（仕様書の付録J）は、契約に宣言した `alpha`・`beta`・`lambda` を、その契約の規範と関係づけます。ファイルは `grounding: 0.1` を、それが必要とする `norms: 0.1` とともに宣言し、次の四つのキーを使えます。
@@ -1142,6 +1160,8 @@ src/cadl/
   unparse.py           式ASTをCADLのソーステキストに戻す
   norms_eval.py        記録済みトレースに対する規範拡張の判定
   norms_check.py       規範の設計時の検査：PRISMへの変換、問い、証拠
+  norms_replay.py      生成した規範モニタ（python、opa、solidity）をトレースで動かし、norms-evalと比べる
+  norms_evm_driver.py  SolidityのモニタをEVMで実行する（別のPython。cadlを使わない）
   agents_runtime.py    エージェントガバナンス拡張のランタイム：トレース上の判定、保留、委任、監査記録。オフラインまたは1行ずつ
   audit_log.py         監査ログのハッシュ連鎖（SHA-256またはHMAC-SHA256）とその検証（`cadl audit-verify`）
   gateway_core.py      ゲートウェイに共通の部分：判定点、トレース、監査ログ、保留、受け箱、`mcp-approve`、`mcp-message`
@@ -1231,8 +1251,8 @@ tests/
   test_norms_monitor.py  生成した規範モニタと `cadl norms-eval` の比較（サンプル、記録したケース、ランダムなトレース）
   norms_monitor_cases.py そのために test_norms_eval.py のケースを記録するpytestプラグイン
   test_norms_monitor_targets.py  OPAとSolidityのターゲットの規範モニタと `cadl norms-eval` の比較
-  norms_targets_support.py       その参照、OPAのドライバ、EVM用の変換
-  norms_evm_driver.py            SolidityのモニタをEVMで実行する（別のPython。cadlを使わない）
+  norms_targets_support.py       版のある場合の参照（ほかは cadl/norms_replay.py）
+  test_norms_replay.py           `cadl norms-replay`
   conftest.py                    test_norms_eval.py のケースをセッションごとに一度記録する
   test_name_resolution.py 生成コードでのアクター／状態変数の解決
   test_method_dispatch.py 検証メソッドの振り分けテスト
