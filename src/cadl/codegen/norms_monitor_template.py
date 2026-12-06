@@ -717,7 +717,10 @@ class NormsMonitor(NormsMonitor):
 
     def next_deadline(self) -> float | None:
         """As above; None while the contract is not in force, since its
-        deadlines do not advance then."""
+        deadlines do not advance then, also when it has not been in force
+        at any observation yet."""
+        if self._engine is None and self._held is not None:
+            return None
         eng = self._started()
         if eng.ended_at is not None or not self._clock.in_force_now:
             return None
@@ -727,7 +730,10 @@ class NormsMonitor(NormsMonitor):
 
     def next_check(self) -> float | None:
         """As above, on the clock of the contract; None while the contract
-        is not in force."""
+        is not in force, also when it has not been in force at any
+        observation yet."""
+        if self._engine is None and self._held is not None:
+            return None
         eng = self._started()
         if eng.ended_at is not None or not self._clock.in_force_now:
             return None
@@ -1133,6 +1139,8 @@ class NormsMonitor(NormsMonitor):
     def next_deadline(self) -> float | None:
         if not self._combined:
             return super().next_deadline()
+        if self._engine is None and self._held is not None:
+            return None         # not in force at any observation yet
         eng = self._started()
         if eng.ended_at is not None or not self._run.in_force_now:
             return None
@@ -1143,6 +1151,8 @@ class NormsMonitor(NormsMonitor):
     def next_check(self) -> float | None:
         if not self._combined:
             return super().next_check()
+        if self._engine is None and self._held is not None:
+            return None         # not in force at any observation yet
         eng = self._started()
         if eng.ended_at is not None or not self._run.in_force_now:
             return None

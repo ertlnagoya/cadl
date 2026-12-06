@@ -1080,7 +1080,8 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
                   f"{sum(len(c.counts_as) for c in sos.contracts)} counts-as rule(s))")
     for m in monitors.values():
         if m["text"] is not None:
-            c = next(c for c in sos.contracts if c.id == m["contract"])
+            # a contract that a later version adds (K.11) is in that version only
+            c = next(c for v in [sos, *versions] for c in v.contracts if c.id == m["contract"])
             print(f"  Norms monitor: {m['file']} ({len(c.norms)} norm(s), "
                   f"{len(c.counts_as)} counts-as rule(s))")
     return 0
