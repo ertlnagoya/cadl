@@ -739,7 +739,7 @@ class TypeChecker:
         for every field (deadlines, timeouts, periods)."""
         from .norms_eval import duration_hint
         return duration_hint(str(text)) or (
-            "write an integer followed by ms, s, min or h (for example 5s)")
+            "write an integer followed by ms, s, min, h or d (for example 5s)")
 
     @staticmethod
     def _deadline_hint(text) -> str:

@@ -1,0 +1,27 @@
+sos:
+  name: "DayUnit"
+  type: Collaborative
+  extensions:
+    - norms: 0.1
+  actors:
+    - id: OPERATOR
+      role: "operator"
+      autonomy: low
+      capabilities: [report]
+    - id: AUTHORITY
+      role: "authority"
+      autonomy: low
+      capabilities: [notify]
+  contracts:
+    - id: BREACH_REPORT
+      parties: [OPERATOR, AUTHORITY]
+      norms:
+        - id: report_breach
+          kind: obligation
+          bearer: OPERATOR
+          counterparty: AUTHORITY
+          trigger: "AUTHORITY -> OPERATOR : breach_found"
+          content: "OPERATOR -> AUTHORITY : breach_report"
+          deadline: 3d
+      guarantee:
+        - "within(1d, OPERATOR.logged == true)"
