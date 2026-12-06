@@ -6,6 +6,26 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The duration unit `d` (a day, 86400 s), wherever a duration is
+  accepted, and in the targets.
+- `cadl check` warnings:
+  - N-17: a norm with a deadline in a contract that a regime suspends.
+    Its deadline stops while the contract is out of force.
+  - N-18: an obligation that the end of the instance settles as
+    discharged before its deadline. The end can come from:
+    - a transition on the content of an obligation with a shorter
+      deadline;
+    - the violation of another norm whose `on_violation.transition` is a
+      terminal state (not the obligation's own reparations).
+  - N-19: a power whose content is created only by messages of actors
+    other than its holder.
+  - N-12 across contracts: a permission of one contract and a
+    prohibition of another with the same bearer and content, in
+    contracts that can be in force together.
+  - The rule numbers N-17 to N-19 still need text in Appendix F.
+
 ## [0.3.54] — 2026-12-04
 
 ### Fixed

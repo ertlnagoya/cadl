@@ -70,7 +70,7 @@ class StringLiteral:
 @dataclass
 class DurationLiteral:
     value: int
-    unit: str  # "ms", "s", "min", "h"
+    unit: str  # "ms", "s", "min", "h", "d"
     loc: SourceLocation | None = None
 
 
