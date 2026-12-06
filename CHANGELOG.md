@@ -6,6 +6,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `cadl assurance-gsn FILE`: an assurance case in GSN that the norms of a
+  model hold. One goal per norm, argued over the interests the norms serve
+  (purpose 0.1) or over the contracts; the evidence comes from
+  `cadl verify`, the JSON reports of `cadl norms-check`, the summary of the
+  behaviour simulator and a decision record. Counter nodes show what the
+  evidence shows against a goal, including the errors of
+  `cadl decisions-verify` (L-1 to L-11), which the decision GSN of
+  cadl-explorer does not show. Output: YAML (the `gsn.yaml` of
+  cadl-robot-town), JSON or DOT.
+
 ## [0.3.54] — 2026-12-04
 
 ### Fixed
