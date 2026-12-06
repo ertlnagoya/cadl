@@ -624,12 +624,21 @@ def test_every_solidity_monitor_compiles_within_the_size_limit(tmp_path):
                     assert len(c["bin"]) // 2 <= 49152, (path, name)
             init = len(compiled[f"Monitor.sol:{m['file'][:-4]}"]["bin"]) // 2
             assert init <= estimated_initcode(m["text"]), (path, init)
-            if path == RICH:            # the default of solc, 200 runs: larger code
-                big = S.compile_solidity(m["text"], m["file"], tmp_path / "runs200", runs=200)
-                init = len(big[f"Monitor.sol:{m['file'][:-4]}"]["bin"]) // 2
-                assert init <= estimated_initcode(m["text"]), (path, init)
+            # the default of solc, 200 runs, gives larger code: the estimate
+            # holds for it too (cadl 0.3.55; before, it assumed 1 run)
+            big = S.compile_solidity(m["text"], m["file"], tmp_path / f"{path.stem}-200",
+                                     runs=200)
+            init = len(big[f"Monitor.sol:{m['file'][:-4]}"]["bin"]) // 2
+            assert init <= estimated_initcode(m["text"]), (path, init)
             seen += 1
     assert seen >= 6
+
+
+def test_the_size_refusal_names_the_runs_and_the_ways_out():
+    from cadl.codegen.solidity.norms_monitor_sol import _too_large
+    text = _too_large(53234)
+    assert "53234 bytes" in text and "1 to 200 optimizer runs" in text
+    assert "split the norms of the contract" in text and "python target" in text
 
 
 def _evm(sos, traces: list, tmp: Path, skip: set = frozenset()) -> tuple:
