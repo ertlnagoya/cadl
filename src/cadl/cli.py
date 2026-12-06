@@ -1060,6 +1060,19 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
         for key, pos, text, reason in m["left_out"]:
             print(f"  [WARNING]: {key} item {pos} of contract '{m['contract']}' is not "
                   f"monitored by {m['file']} ({reason}): {text}", file=sys.stderr)
+    if target == "agent-cedar":
+        from .codegen.agent_policy.cedar_gen import uncovered_norms
+        try:
+            uncovered = uncovered_norms(sos)
+        except Exception:
+            uncovered = []          # generate() reports the error
+        for text in uncovered:
+            print(f"  [WARNING]: {text}", file=sys.stderr)
+        if uncovered:
+            print(f"  [WARNING]: {len(uncovered)} norm(s) are not covered by the Cedar "
+                  f"policies; decide the messages they match with -t agent-rego or cadl "
+                  f"agents-decide, which read the in-force flags from the runtime",
+                  file=sys.stderr)
     try:
         generate(sos, output_dir, target=target, versions=versions)
     except Exception as e:
