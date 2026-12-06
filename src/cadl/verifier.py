@@ -885,6 +885,175 @@ def _without_temporal_items(
     return checked, skipped
 
 
+def _encoded(items: list, ctx: Z3Context) -> list:
+    """(item, z3 formula) for each item that can be encoded."""
+    out = []
+    for item in items:
+        try:
+            out.append((item, _to_z3_bool(item, ctx)))
+        except Exception:
+            pass
+    return out
+
+
+def _item_text(item: Any) -> str:
+    if isinstance(item, str):
+        return item
+    from .unparse import expr_to_source
+    try:
+        return expr_to_source(item)
+    except Exception:
+        return str(item)
+
+
+def _entails(premises: list, goal: Any) -> Any:
+    """z3.unsat when the premises entail the goal, z3.sat when not, or
+    z3.unknown."""
+    solver = z3.Solver()
+    solver.set("timeout", 5000)
+    for p in premises:
+        solver.add(p)
+    solver.add(z3.Not(goal))
+    return solver.check()
+
+
+def _consistent(premises: list) -> Any:
+    solver = z3.Solver()
+    solver.set("timeout", 5000)
+    for p in premises:
+        solver.add(p)
+    return solver.check()
+
+
+def check_composition(contracts: List[ContractDef], bindings: list | None = None
+                      ) -> List[VerificationResult]:
+    """Assume-guarantee composition of the contracts of a file.
+
+    For each assumption of a contract, the guarantees of the other contracts
+    that can be in force with it (every contract, or under `regimes:` the
+    contracts that some regime has in force together with it) are
+    examined:
+
+    - an assumption that the guarantees of one or more other contracts
+      entail is *discharged* by them: the composition provides it;
+    - an assumption that they contradict (the guarantees together with it
+      are unsatisfiable) is *contradicted*: when the other contracts keep
+      their guarantees the contract never applies. This fails verification;
+    - any other assumption is *open*: an assumption of the composition on
+      its environment (info).
+
+    A contract whose assumption is discharged depends on the contracts that
+    discharge it. A cycle in this dependency (C1 relies on a guarantee of
+    C2, which relies on a guarantee of C1) is circular reasoning, which
+    the composition rule does not allow without further argument (for
+    example an induction over time); it is reported as a warning.
+    """
+    results: List[VerificationResult] = []
+    ctx = Z3Context()
+    guar = {c.id: _encoded(c.guarantee, ctx) for c in contracts}
+    deps: Dict[str, Set[str]] = {c.id: set() for c in contracts}
+
+    def together(a: str, b: str) -> bool:
+        if bindings is None:
+            return True
+        return any(a in r.active and b in r.active for r in bindings)
+
+    for c in contracts:
+        assumptions = _encoded(c.assume, ctx)
+        if not assumptions:
+            continue
+        others = [d for d in contracts if d.id != c.id and guar[d.id] and together(c.id, d.id)]
+        if not others:
+            results.append(VerificationResult(
+                check_name=f"Composition '{c.id}' assumptions",
+                status="info",
+                message=(f"{len(assumptions)} assumption(s), and no other contract in force "
+                         f"with it has guarantees: every assumption is open (an assumption "
+                         f"of the composition on its environment)"),
+            ))
+            continue
+        all_g = [g for d in others for _i, g in guar[d.id]]
+        discharged, open_, contradicted, unknown = [], [], [], []
+        for item, a in assumptions:
+            text = _item_text(item)
+            if _consistent(all_g + [a]) == z3.unsat:
+                # which contracts contradict it, one at a time first
+                by = [d.id for d in others
+                      if _consistent([g for _i, g in guar[d.id]] + [a]) == z3.unsat]
+                contradicted.append((text, by or [d.id for d in others]))
+                continue
+            single = [d.id for d in others
+                      if _entails([g for _i, g in guar[d.id]], a) == z3.unsat]
+            if single:
+                discharged.append((text, single))
+                deps[c.id].update(single)
+                continue
+            r = _entails(all_g, a)
+            if r == z3.unsat:
+                # only the guarantees of several contracts together
+                need = [d.id for d in others]
+                discharged.append((text, need))
+                deps[c.id].update(need)
+            elif r == z3.sat:
+                open_.append(text)
+            else:
+                unknown.append(text)
+        name = f"Composition '{c.id}' assumptions"
+        parts = []
+        if discharged:
+            parts.append("discharged: " + "; ".join(
+                f"{t} (by {', '.join(by)})" for t, by in discharged))
+        if open_:
+            parts.append("open (on the environment): " + "; ".join(open_))
+        if unknown:
+            parts.append("undecided: " + "; ".join(unknown))
+        if contradicted:
+            results.append(VerificationResult(
+                check_name=name, status="failed",
+                message=("contradicted by the guarantees of other contracts in force with it, "
+                         "so it never applies while they keep them: " + "; ".join(
+                             f"{t} (by {', '.join(by)})" for t, by in contradicted)
+                         + (" | " + " | ".join(parts) if parts else "")),
+            ))
+        elif unknown:
+            results.append(VerificationResult(check_name=name, status="unknown",
+                                              message=" | ".join(parts)))
+        elif open_:
+            results.append(VerificationResult(check_name=name, status="info",
+                                              message=" | ".join(parts)))
+        else:
+            results.append(VerificationResult(check_name=name, status="passed",
+                                              message=" | ".join(parts)))
+
+    # circular reliance
+    seen: Set[frozenset] = set()
+
+    def cycles_from(start: str) -> None:
+        stack = [(start, [start])]
+        while stack:
+            node, path = stack.pop()
+            for nxt in sorted(deps.get(node, ())):
+                if nxt == start:
+                    key = frozenset(path)
+                    if key not in seen:
+                        seen.add(key)
+                        results.append(VerificationResult(
+                            check_name="Composition circularity",
+                            status="warning",
+                            message=("the contracts rely on each other's guarantees in a "
+                                     "cycle: " + " -> ".join(path + [start]) + "; the "
+                                     "assume-guarantee rule needs an argument that breaks "
+                                     "the cycle (for example that the guarantees hold "
+                                     "initially and are kept step by step)"),
+                        ))
+                elif nxt not in path:
+                    stack.append((nxt, path + [nxt]))
+
+    for c in contracts:
+        cycles_from(c.id)
+    return results
+
+
 def verify(sos: SoSDefinition) -> List[VerificationResult]:
     """Run all verification checks on a CADL SoS definition.
 
@@ -942,6 +1111,10 @@ def verify(sos: SoSDefinition) -> List[VerificationResult]:
             if bindings is not None and not co_active(bindings, c1.id, c2.id):
                 result = _apart_under_bindings(result, bindings, c1.id, c2.id)
             results.append(result)
+
+    # 2b. Assume-guarantee composition: which assumptions the guarantees of
+    # the other contracts discharge, contradict, or leave open
+    results.extend(check_composition(contracts, bindings))
 
     # 3. Check transition condition mutual exclusivity
     results.extend(_check_transition_exclusivity(sos))

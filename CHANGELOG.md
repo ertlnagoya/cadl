@@ -6,6 +6,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `cadl verify`: assume-guarantee composition. Each assumption of a
+  contract is checked against the guarantees of the other contracts in
+  force with it: discharged (with the contracts that discharge it),
+  contradicted (`FAIL`), or open on the environment (`INFO`). A cycle of
+  contracts that discharge each other's assumptions is a warning. Up to
+  now `verify` checked only that the assumptions and guarantees of
+  contracts that share a party are consistent.
+
 ## [0.3.54] — 2026-12-04
 
 ### Fixed
