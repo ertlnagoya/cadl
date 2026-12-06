@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import List
 
 from ..ast_nodes import ActorDef, RangeExpr
@@ -20,7 +21,9 @@ def generate_actor_class(actor: ActorDef) -> str:
     lines.append(f"class {class_name}(ActorBase):")
     lines.append(f'    """Actor: {base_name} (role={actor.role}, autonomy={actor.autonomy.value})."""')
     lines.append("")
-    lines.append(f'    ROLE = "{actor.role}"')
+    # json.dumps writes a Python string literal for any text the safety
+    # check lets through (an apostrophe among it)
+    lines.append(f"    ROLE = {json.dumps(actor.role, ensure_ascii=False)}")
     lines.append(f"    AUTONOMY = AutonomyLevel.{actor.autonomy.value.upper()}")
     lines.append("")
 
