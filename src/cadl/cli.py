@@ -581,6 +581,13 @@ def main(argv: list[str] | None = None) -> int:
                           help="Patterns that the elimination of quantities compared with each "
                                "other may keep at one step (F.12; default: 50000, at most "
                                "1000000); a larger group is refused with the limit it hit")
+    nchk_cmd.add_argument("--norms", action="append", default=[], metavar="ID,...",
+                          help="Check only these norms of the contract, with the norms and "
+                               "counts-as rules they depend on (reparations, powers over them, "
+                               "lifecycle moves, the institutional events they read); the "
+                               "answers about them are those of the whole contract, and "
+                               "conflicts with the norms left out are not checked. Not with "
+                               "--version; may be repeated")
     nchk_cmd.add_argument("--timeout", type=float, default=600, metavar="SECONDS",
                           help="Time for all runs of the model checker together; exit status 2 "
                                "when it is exceeded (default: 600)")
@@ -1567,7 +1574,7 @@ def _norms_check_run(args: argparse.Namespace) -> int:
                             domains=args.domain,
                             instances=args.instance or args.instances,
                             versions=args.versions, starts=args.starts,
-                            max_states=args.max_states)
+                            max_states=args.max_states, norms=args.norms)
     except NormsEvalError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 2
