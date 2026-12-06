@@ -1,0 +1,30 @@
+# For the behaviour simulator: an obligation whose content is an
+# institutional event created by counts_as, and a prohibition on a sum of
+# quantities compared with a literal.
+sos:
+  name: "TokenScore"
+  type: Collaborative
+  extensions:
+    - norms: 0.1
+  actors:
+    - id: "HOLDER[1..3]"
+      role: "Client that uses a token"
+    - id: PUBLISHER
+      role: "Publisher that answers and scores"
+  contracts:
+    - id: TOKEN_USE
+      parties: ["HOLDER[i]", PUBLISHER]
+      counts_as:
+        - { when: "PUBLISHER -> HOLDER[i] : received", creates: answered }
+        - { when: "PUBLISHER -> HOLDER[i] : refused",  creates: answered }
+      norms:
+        - id: answer_ingest
+          kind: obligation
+          bearer: PUBLISHER
+          trigger: "HOLDER[i] -> PUBLISHER : ingest"
+          content: answered
+          deadline: 2s
+        - id: full_needs_80
+          kind: prohibition
+          bearer: PUBLISHER
+          content: "PUBLISHER.full AND PUBLISHER.w_a + PUBLISHER.w_b + PUBLISHER.w_c < 80"

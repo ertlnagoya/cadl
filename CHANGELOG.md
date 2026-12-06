@@ -6,6 +6,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `cadl sim-gen -t behaviour -o DIR`: a simulator whose agents keep or
+  break the norms of a file with norms 0.1, judged by the generated
+  norms monitor. It writes `scenario.json`, `norms_monitor.py` and
+  `simulate.py`; `--faults each` breaks each obligation and prohibition
+  in turn, and the summary counts the faults the monitor reported,
+  missed or that were cancelled, and the violations of norms that were
+  not broken. The traces are traces of `cadl norms-eval`. Up to now
+  `sim-gen` wrote only the configuration of an external simulator.
+
 ## [0.3.54] — 2026-12-04
 
 ### Fixed

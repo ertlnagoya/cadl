@@ -597,6 +597,13 @@ cadl sim-gen examples/a_sos_robot_delivery.cadl --target unity -o sim_config.jso
 cadl sim-gen examples/c_sos_taxi_fleet.cadl --target go -o sim_config.json
 ```
 
+**Behaviour simulator.** `cadl sim-gen FILE -t behaviour -o DIR [--contract ID ...]` writes, for a file with norms 0.1, a simulator that runs contract instances whose agents keep or break the norms: `DIR/scenario.json` (the actors, messages, norms, lifecycle, observed quantities with candidate values, and timing of each contract, written from the file and editable), `DIR/norms_monitor.py` (the norms monitor of the Python target) and `DIR/simulate.py` (standard library only). The senders of the messages that trigger norms, that counts_as rules read and that move the lifecycle send them at random times; the bearer of an active obligation sends its content before the deadline, the bearer of a prohibition does not send its content, and the observed values are drawn so that no norm is violated. `--fault NORM` (repeatable) or `--faults each` (each obligation and prohibition in turn, and an obligation together with its reparation) makes the bearer break the norm: the content of an obligation is not sent (`--fault-mode late`: sent after the deadline), the content of a prohibition is sent while it is active. Every instance is judged by the generated monitor and written as a trace of `cadl norms-eval` (`--out DIR`: `DIR/CONTRACT/SCENARIO/NNN.jsonl` and `summary.json`). For each scenario the summary counts the instances with an injected fault, those in which the monitor reported it, those in which it was cancelled (a power discharged the broken norm, or the instance ended before its deadline), those it missed (the broken norm ended fulfilled), and the violations of norms that were not broken. Such a violation shows a design error, such as a reparation whose deadline cannot be met. Exit status 0 when nothing is missed and no other norm is violated. A file with `regimes:` starts each instance in a regime that has the contract in force and switches regimes at random (`--p-regime`), with the key `regime` in the trace. `sim-gen` warns about what the simulator does not drive: arguments that are not literals, and lifecycle transitions whose condition is not a comparison of an observed value with a constant.
+
+```bash
+cadl sim-gen examples/norms_robot_delivery.cadl -t behaviour -o sim
+python sim/simulate.py --faults each --instances 20 --out sim/runs
+```
+
 From `cadl` 0.3.32 each transition in the IR carries its `safety_invariant` as written (like `condition`; the key is absent when the transition has none), and the three simulator targets pass it on.
 
 **Regime bindings.** From `cadl` 0.3.32 `regimes:` under `sos:` binds, per regime of `transitions:`, parameter values and the contracts in force (Appendix A, A.7.1 of the specification):
@@ -1261,6 +1268,8 @@ src/cadl/
     gen_python.py      IR -> Python simulator YAML config
     gen_unity.py       IR -> Unity JSON config
     gen_go.py          IR -> Go JSON config
+    behaviour.py       Norms 0.1 -> scenario of the behaviour simulator (`sim-gen -t behaviour`)
+    behaviour_runtime.py  The generated simulate.py
 
 tests/
   test_parser.py         Parser tests
@@ -1276,6 +1285,7 @@ tests/
   test_iec62853.py       IEC 62853-oriented summary tests
   test_sim_ir.py         Simulator IR lowering and validation tests
   test_sim_gen.py        Simulator config generator tests
+  test_sim_behaviour.py  Behaviour simulator: faults found by the generated monitor, traces checked with norms-eval
   test_sim_ir_sos_dsl.py SoS-DSL lifecycle / monitors in the simulator IR
   test_sos_dsl_extension.py       SoS-DSL parser tests
   test_unity_csharp_codegen.py    Unity C# generation tests
