@@ -316,6 +316,8 @@ class TypeChecker:
         self._check_protocols(sos)
         self._check_transitions(sos)
         self._check_regime_bindings(sos)
+        if self.norms_declared:
+            self._check_duty_lifetimes(sos)
         self._check_algorithms(sos)
         self._check_metrics(sos)
         self._check_codegen(sos)
@@ -971,6 +973,45 @@ class TypeChecker:
         if len(self.result.errors) == before:
             self._check_evaluable(expr, text, where, loc, temporal=False)
 
+    def _check_powers_performers(self, contract: ContractDef, ctx: str,
+                                 events: set[str]) -> None:
+        """Warn about a power whose content is an institutional event that
+        counts_as rules create only from message events sent by actors other
+        than its bearer (no predicate rule creates it either). The act is then
+        unauthorised at every occurrence (F.5) and the power never takes
+        effect; `cadl check` and `cadl verify` said nothing before cadl
+        0.3.55, and only norms-check showed it (never exercised)."""
+        from .parser import _parse_actor_ref_str
+        for power in contract.norms:
+            if power.kind != "power" or not power.bearer or not power.content:
+                continue
+            event = power.content.strip()
+            if event not in events:
+                continue
+            rules = [r for r in contract.counts_as if r.creates == event]
+            senders = []
+            for r in rules:
+                if self._norm_term_kind(r.when or "", events) != "message":
+                    senders = None          # a predicate or an event: no performer
+                    break
+                m = self._MESSAGE_EVENT_RE.match(r.when.strip())
+                senders.append(_parse_actor_ref_str(m.group(1).strip()))
+            if not senders:
+                continue
+            try:
+                bearer = _parse_actor_ref_str(power.bearer)
+            except Exception:
+                continue
+            if any(ref.name == bearer.name for ref in senders):
+                continue
+            names = ", ".join(sorted({ref.name for ref in senders}))
+            self.result.add_warning(
+                f"The power '{power.id}' of {ctx} is exercised by the institutional event "
+                f"'{event}', which counts_as creates only from messages sent by {names}, "
+                f"not by its bearer '{power.bearer}': every such act is unauthorised "
+                f"(F.5) and the power never takes effect", power.loc,
+            )
+
     def _check_norms(self, contract: ContractDef, ctx: str) -> None:
         from .norms import NORM_KINDS
         from .parser import _parse_actor_ref_str
@@ -1263,6 +1304,12 @@ class TypeChecker:
                         f"the two conflict (N-12)",
                         perm.loc,
                     )
+
+        # A power exercised by an institutional event that only others can
+        # perform (F.5): every counts_as rule that creates the event from a
+        # message event has a sender that cannot be the bearer, so each act
+        # is recorded as unauthorised and the power is never exercised.
+        self._check_powers_performers(contract, ctx, events)
 
         # N-13: a prohibition that its own trigger violates.
         sos = getattr(self, "_norms_sos", None)
@@ -2324,6 +2371,79 @@ class TypeChecker:
                     f"Regime '{name}' is a dead-end (no outgoing transitions)",
                 )
 
+    def _check_duty_lifetimes(self, sos: SoSDefinition) -> None:
+        """Warnings for obligations whose deadline may not be judged (cadl
+        0.3.55; before, only a run showed it):
+
+        - a contract that some regime of `regimes:` does not have in force
+          stops the deadlines of its obligations while that regime is
+          current (F.5, "Contracts not in force"), so an obligation
+          activated before the switch is not violated until the contract
+          is in force again, and not at all if the instance ends first;
+        - an obligation whose trigger is the event of a lifecycle transition
+          to a terminal state is discharged at the observation that
+          activates it;
+        - an obligation whose deadline is longer than that of an
+          obligation to perform the event of a transition to a terminal
+          state can outlast the instance, which ends there, and is then
+          discharged before its deadline without a violation."""
+        from .regimes import checked, suspended_somewhere
+        try:
+            bindings = checked(sos)
+        except Exception:
+            bindings = None
+        for c in sos.contracts:
+            duties = [n for n in c.norms if n.kind == "obligation" and n.deadline_ms]
+            if not duties:
+                continue
+            ctx = f"contract '{c.id}'"
+            out = suspended_somewhere(bindings, c.id)
+            if out:
+                names = ", ".join(f"'{n.id}'" for n in duties)
+                self.result.add_warning(
+                    f"The deadlines of the obligation(s) {names} of {ctx} stop while the "
+                    f"regime is {' or '.join(out)}, which does not have the contract in force "
+                    f"(F.5, Contracts not in force): an obligation activated before the "
+                    f"switch is not violated while that regime lasts, and is discharged "
+                    f"without a violation if the instance ends then; put it in a contract "
+                    f"that every regime has in force if its deadline must run", c.loc,
+                )
+            lc = c.lifecycle
+            if lc is None or not lc.terminal:
+                continue
+
+            def norm(text):
+                return " ".join((text or "").split())
+
+            ending = {norm(t.on): t.to_state for t in lc.transitions
+                      if t.to_state in lc.terminal and t.on}
+            for n in duties:
+                if n.trigger and norm(n.trigger) in ending:
+                    self.result.add_warning(
+                        f"The obligation '{n.id}' of {ctx} is triggered by "
+                        f"'{norm(n.trigger)}', which also moves the instance to the terminal "
+                        f"state {ending[norm(n.trigger)]}: the instance ends at the "
+                        f"observation that activates the obligation, which is discharged "
+                        f"there and never judged", n.loc,
+                    )
+            closing = [(e, ending[norm(e.content)]) for e in duties if norm(e.content) in ending]
+            if not closing:
+                continue
+            first, state = min(closing, key=lambda x: x[0].deadline_ms)
+            for n in duties:
+                if n is first or n.deadline_ms <= first.deadline_ms:
+                    continue
+                if n.trigger and norm(n.trigger) in ending:
+                    continue        # reported above
+                self.result.add_warning(
+                    f"The obligation '{n.id}' of {ctx} has a deadline of "
+                    f"{_duration_text(n.deadline_ms)}, longer than the "
+                    f"{_duration_text(first.deadline_ms)} of '{first.id}', whose content "
+                    f"moves the instance to the terminal state {state}: when the instance "
+                    f"ends there first, '{n.id}' is discharged before its deadline without "
+                    f"a violation; put it in a contract whose instance outlives it", n.loc,
+                )
+
     def _check_regime_bindings(self, sos: SoSDefinition) -> None:
         """Rules R-1 to R-6 for `regimes:` (Appendix A, A.7.1)."""
         from .regimes import check
@@ -2430,3 +2550,11 @@ def type_check(sos: SoSDefinition) -> TypeCheckResult:
     """Run type checking on a CADL AST and return the result."""
     checker = TypeChecker()
     return checker.check(sos)
+
+
+def _duration_text(ms: int) -> str:
+    """A duration in milliseconds as a duration literal (A.1)."""
+    for unit, size in (("d", 86_400_000), ("h", 3_600_000), ("min", 60_000), ("s", 1000)):
+        if ms % size == 0:
+            return f"{ms // size}{unit}"
+    return f"{ms}ms"
