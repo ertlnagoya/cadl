@@ -1,0 +1,70 @@
+# Suspensions with a period (effects.for, docs/design/suspend-period.md)
+# for norms-check: timed and untimed suspensions of obligations, a
+# prohibition with until: and a permission; two timed powers on the same
+# norms with different periods; a power that resumes; one that suspends
+# and resumes the same norm; a discharge. tests/test_norms_check.py
+# compares the model with `cadl norms-eval` on random paths of it.
+
+sos:
+  name: SuspendForCheck
+  extensions:
+    - norms: 0.1
+  actors:
+    - {id: D, role: d}
+    - {id: R, role: r}
+  contracts:
+    - id: C
+      parties: [D, R]
+      norms:
+        - id: review
+          kind: obligation
+          bearer: R
+          trigger: "D -> R : audit"
+          content: "R -> D : review"
+          deadline: 3s
+        - id: quiet
+          kind: prohibition
+          bearer: R
+          trigger: "D -> R : hush"
+          until: "D -> R : bye"
+          content: "R -> D : noise"
+          deadline: 3s
+        - id: report
+          kind: obligation
+          bearer: R
+          content: "R -> D : report"
+          deadline: 4s
+        - id: may_rest
+          kind: permission
+          bearer: R
+          content: "R -> D : rest"
+        - id: hold
+          kind: power
+          bearer: D
+          content: "D -> R : hold"
+          effects: {suspend: [review, quiet, report, may_rest], for: 2s}
+        - id: freeze
+          kind: power
+          bearer: D
+          content: "D -> R : hold"
+          effects: {suspend: [report], for: 3s}
+        - id: stop
+          kind: power
+          bearer: D
+          content: "D -> R : stop"
+          effects: {suspend: [quiet, review]}
+        - id: go
+          kind: power
+          bearer: D
+          content: "D -> R : go"
+          effects: {resume: [review, quiet, report, may_rest]}
+        - id: bounce
+          kind: power
+          bearer: D
+          content: "D -> R : bounce"
+          effects: {suspend: [review], resume: [review], for: 1s}
+        - id: drop
+          kind: power
+          bearer: D
+          content: "D -> R : drop"
+          effects: {discharge: [report]}
