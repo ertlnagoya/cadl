@@ -1761,3 +1761,45 @@ def test_runtime_estimate_of_a_monitor_with_versions_is_above_solc(tmp_path):
             key = "monitor" if short.endswith("NormsMonitor") else short
             assert c["runtime"] <= estimate[key] <= RUNTIME_LIMIT, (runs, short)
 
+
+def _hex(x) -> str:
+    x = x if isinstance(x, str) else x.hex()
+    return "0x" + x.removeprefix("0x")
+
+
+@needs_evm
+def test_evm_commits_to_every_call_and_the_state_after_it(tmp_path):
+    """cadl 0.3.55: every call of the reporter appends to a chain of
+    commitments, c_k = keccak256(abi.encode(c_(k-1), keccak256(calldata),
+    state)), emitted as Commitment. The same calls give the same chain; a
+    trace that differs from some observation on keeps the chain before it."""
+    sos = parse_file(EXAMPLE)
+    contract = sos.contracts[0]
+    lines = _ex_traces()[0]
+    other = list(lines)
+    rec = json.loads(other[-1])
+    rec["t"] = rec["t"] + 1
+    other[-1] = json.dumps(rec)
+    runs = [S.sol_run(x, []) for x in (lines, lines, other)]
+    compiled = S.compile_solidity(generate_norms_monitor_sol(sos, contract),
+                                  monitor_name(contract.id), tmp_path)
+    key = f"Monitor.sol:{monitor_name(contract.id)}"
+    raw = S.run_evm(compiled, key, runs, tmp_path)
+    chains = []
+    for results in raw:
+        logs = [[_hex(v) if k else v for k, v in enumerate(vals)]
+                for r in results for name, vals in r["logs"] if name == "Commitment"]
+        # one commitment per observation (and finish); begin() made the first
+        assert len(logs) == len(results)
+        assert [x[0] for x in logs] == list(range(2, len(results) + 2))
+        chains.append(logs)
+    assert chains[0] == chains[1]
+    n = len(chains[0])
+    assert chains[2][:n - 2] == chains[0][:n - 2] and chains[2][-1] != chains[0][-1]
+    # recompute the inputs from the calls and each link from its parts
+    calls = [["observe", st["observe"]] if "observe" in st else ["finish", []]
+             for st in runs[0]["steps"]]
+    links = [[chains[0][k - 1][3], x[1], x[2]] for k, x in enumerate(chains[0]) if k > 0]
+    got = S.commitment_hashes(compiled[key]["abi"], calls, links, tmp_path / "chain")
+    assert got["inputs"] == [x[1] for x in chains[0]]
+    assert got["links"] == [x[3] for x in chains[0][1:]]

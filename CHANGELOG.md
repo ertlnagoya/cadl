@@ -35,6 +35,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   every group its own monitor; `off` keeps the refusal. Given the same
   observations, each part decides its norms as the monitor of the whole
   contract (`cadl.codegen.norms_split`; `norms_monitors(..., split=)`).
+- Solidity norms monitor: every call of the reporter and the
+  orchestrator appends to a chain of commitments, `commitment()` and
+  `commitments()`, with the event `Commitment(seq, input, state,
+  commitment)`: c_k = keccak256(abi.encode(c_(k-1), keccak256(calldata),
+  state)), where `state` hashes the counters, the last time, the
+  lifecycle state, the failed assumption and the record of every norm
+  and item. A replay of the same calls gives the same chain, so the first
+  call whose state differs from a claimed one can be found.
 
 ### Changed
 
