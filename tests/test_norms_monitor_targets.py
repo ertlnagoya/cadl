@@ -223,7 +223,8 @@ class TestGeneration:
         generate_norms_monitor_rego(sos, sos.contracts[0])
         with pytest.raises(NormsTargetUnsupported, match="EIP-3860"):
             generate_norms_monitor_sol(sos, sos.contracts[0])
-        [m] = norms_monitors(sos, "solidity")
+        # from cadl 0.3.55 such a contract is split (test_norms_monitor_split.py)
+        [m] = norms_monitors(sos, "solidity", split="off")
         assert m["text"] is None and "too large" in m["reasons"][0]
 
     def test_solidity_names_the_bare_names_of_temporal_operators(self):
@@ -637,7 +638,8 @@ def test_every_solidity_monitor_compiles_within_the_size_limit(tmp_path):
 def test_the_creation_gas_is_checked_against_eip_7825():
     """cadl 0.3.55: a monitor whose creation is estimated above the gas of
     one transaction of EIP-7825 (2**24, from Osaka) is refused as too
-    large by `norms_monitors`; the generator checks a limit only when
+    large by `norms_monitors` (and split when it can be, see
+    test_norms_monitor_split.py); the generator checks a limit only when
     given one, and `creation_gas_limit=None` checks none."""
     from cadl.codegen.norms_ir import MonitorTooLarge
     import cadl.codegen.solidity.norms_monitor_sol as M
@@ -653,8 +655,8 @@ def test_the_creation_gas_is_checked_against_eip_7825():
     with pytest.raises(MonitorTooLarge, match="EIP-7825"):
         generate_norms_monitor_sol(rich, rich.contracts[0],
                                    creation_gas_limit=M.CREATION_GAS_LIMIT)
-    [refused] = norms_monitors(rich, "solidity")
-    assert refused["text"] is None and "EIP-7825" in refused["reasons"][0]
+    parts = norms_monitors(rich, "solidity")
+    assert len(parts) >= 2 and all(m["text"] for m in parts)
     [whole] = norms_monitors(rich, "solidity", creation_gas_limit=None)
     assert whole["text"] is not None and "part" not in whole
 

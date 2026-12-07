@@ -54,6 +54,13 @@ def main(argv: list[str] | None = None) -> int:
                                   "monitors of the opa and solidity targets and the code of "
                                   "unity-csharp then follow the version in force that the caller "
                                   "names; may be repeated")
+    codegen_cmd.add_argument("--split-norms", dest="split_norms", choices=["auto", "groups", "off"],
+                             default="auto",
+                             help="solidity: a contract whose norms monitor is estimated above a "
+                                  "limit of the EVM (EIP-170, EIP-3860, EIP-7825) gets one monitor "
+                                  "per part of its norms, the reference-closed groups put together "
+                                  "in as few parts as fit (auto, the default); groups: one monitor "
+                                  "per group always; off: no monitor for such a contract")
     codegen_cmd.add_argument("--creation-gas-limit", dest="creation_gas_limit", type=int,
                              default=2 ** 24, metavar="GAS",
                              help="solidity: the gas that the creation of a norms monitor may "
@@ -1039,7 +1046,7 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
         versions.append(vs)
     try:
         gas_limit = args.creation_gas_limit or None
-        listed = norms_monitors(sos, target, versions, gas_limit)
+        listed = norms_monitors(sos, target, versions, args.split_norms, gas_limit)
         monitors = {m["contract"]: m for m in listed}
     except Exception as e:
         print(f"Code generation error: {e}", file=sys.stderr)
@@ -1060,7 +1067,12 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
                   f"{target} target monitors it; the python target does): {text}",
                   file=sys.stderr)
     for m in listed:
-        if m["text"] is None:
+        if m["text"] is None and "part" in m:
+            print(f"  [WARNING]: contract '{m['contract']}': no norms monitor is generated "
+                  f"for part {m['part']} of its norms ({', '.join(m['norms'])}): "
+                  f"{'; '.join(m['reasons'])}; the python target monitors them "
+                  f"(norms_monitor.py)", file=sys.stderr)
+        elif m["text"] is None:
             print(f"  [WARNING]: contract '{m['contract']}': no norms monitor is generated "
                   f"for the {target} target, so its norms, counts-as rules and items are "
                   f"not monitored ({'; '.join(m['reasons'])}); the python target "
@@ -1069,7 +1081,7 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
             print(f"  [WARNING]: {key} item {pos} of contract '{m['contract']}' is not "
                   f"monitored by {m['file']} ({reason}): {text}", file=sys.stderr)
     try:
-        generate(sos, output_dir, target=target, versions=versions,
+        generate(sos, output_dir, target=target, versions=versions, split=args.split_norms,
                  creation_gas_limit=gas_limit)
     except Exception as e:
         print(f"Code generation error: {e}", file=sys.stderr)
@@ -1091,11 +1103,18 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
         if m["text"] is None:
             continue
         c = next(c for c in sos.contracts if c.id == m["contract"])
-        print(f"  Norms monitor: {m['file']} ({len(c.norms)} norm(s), "
-              f"{len(c.counts_as)} counts-as rule(s))")
+        if "part" in m:
+            print(f"  Norms monitor: {m['file']} (contract {m['contract']}, part {m['part']} of "
+                  f"{m['parts']}: {', '.join(m['norms'])})")
+        else:
+            print(f"  Norms monitor: {m['file']} ({len(c.norms)} norm(s), "
+                  f"{len(c.counts_as)} counts-as rule(s))")
         if target == "solidity":
             from .codegen.solidity.norms_monitor_sol import size_report
             print(f"    {size_report(m['text'])}")
+    if any("part" in m for m in listed):
+        print("  A contract split into parts: give every part the same observations "
+              "(the lifecycle state included); each part decides its own norms")
     return 0
 
 

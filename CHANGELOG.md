@@ -18,9 +18,23 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   9 % above the gas measured. For each monitor it prints the estimates of
   the runtime code, the creation code and the creation gas against the
   three limits, with the headroom of each. The richest test contract,
-  about 19.6M gas to create, is now refused by default.
+  about 19.6M gas to create, is now split into parts by default.
   `generate_norms_monitor_sol` checks the gas only when given
   `creation_gas_limit`; `norms_monitors` checks 2^24 by default.
+- `cadl codegen -t solidity --split-norms auto|groups|off`: a contract
+  whose norms monitor is above a limit of the EVM is no longer left
+  without a monitor; it gets one monitor per part of its norms,
+  `<Contract>Part<k>NormsMonitor.sol` (auto, the default). The norms are
+  grouped so that no norm refers to a norm of another part (the norms
+  that a power's `effects:` name, a reparation, the target of an
+  amendment's `transform`, powers over the same act, norms reading the
+  same institutional event of a counts-as rule; over every version with
+  `--version`), and the groups are put in as few parts as fit. Each part
+  takes the counts-as rules its norms read, every `assume:` item and the
+  lifecycle; the `guarantee:` items go to the first part. `groups` gives
+  every group its own monitor; `off` keeps the refusal. Given the same
+  observations, each part decides its norms as the monitor of the whole
+  contract (`cadl.codegen.norms_split`; `norms_monitors(..., split=)`).
 
 ## [0.3.54] — 2026-12-04
 

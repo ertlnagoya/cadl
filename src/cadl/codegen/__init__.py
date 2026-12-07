@@ -20,7 +20,8 @@ AGENT_TARGETS = {"agent-rego", "agent-cedar"}
 
 
 def generate(sos: SoSDefinition, output_dir: Path, target: str = "python",
-             versions: list | None = None, creation_gas_limit: int | None = -1) -> None:
+             versions: list | None = None, split: str = "auto",
+             creation_gas_limit: int | None = -1) -> None:
     """Generate runtime code from a CADL SoS definition.
 
     Args:
@@ -36,6 +37,9 @@ def generate(sos: SoSDefinition, output_dir: Path, target: str = "python",
             with them the norms monitors of the "opa" and "solidity"
             targets and the lifecycle code of "unity-csharp" follow the
             version in force that the caller names (from cadl 0.3.36).
+        split: how the "solidity" target splits a contract whose norms
+            monitor is above a limit of the EVM ("auto", "groups" or
+            "off"; see `norms_monitors`, from cadl 0.3.55).
         creation_gas_limit: the gas that the creation of a Solidity norms
             monitor may take (default 2**24, EIP-7825; None: no limit).
     """
@@ -62,7 +66,8 @@ def generate(sos: SoSDefinition, output_dir: Path, target: str = "python",
     # per contract (`norms_monitors`).
     from ..norms import norms_declared, temporal_items_omitted
     with temporal_items_omitted(norms_declared(sos)):
-        _generate_target(sos, output_dir, target, list(versions or []), creation_gas_limit)
+        _generate_target(sos, output_dir, target, list(versions or []), split,
+                         creation_gas_limit)
 
 
 def omitted_temporal_items(sos: SoSDefinition) -> list[tuple[str, str, str]]:
@@ -79,7 +84,7 @@ def omitted_temporal_items(sos: SoSDefinition) -> list[tuple[str, str, str]]:
 
 
 def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None,
-                   creation_gas_limit: int | None = -1) -> list[dict]:
+                   split: str = "auto", creation_gas_limit: int | None = -1) -> list[dict]:
     """The norms monitors that the OPA or Solidity target generates for a
     file that declares norms 0.1 (Appendix F, F.5; Appendix D), one entry
     per contract: ``{"contract", "file", "text", "reasons", "left_out"}``.
@@ -90,13 +95,23 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
     targets. With `versions` (the other versions of a run, K.11) each
     monitor follows the version in force.
 
-    `creation_gas_limit` (Solidity, from cadl 0.3.55): the gas that the
-    creation of a monitor may take, by its estimate; the default is the
-    limit of one transaction of EIP-7825 (2**24), None checks no gas."""
+    `split` (Solidity, from cadl 0.3.55): a contract whose monitor is
+    estimated above a limit of the EVM (EIP-170, EIP-3860, EIP-7825) gets
+    one monitor per part of its norms instead (`codegen.norms_split`):
+    "auto" (the default) puts the reference-closed groups of norms
+    together in as few parts as fit the limits, "groups" gives every group
+    its own monitor (whether or not the contract fits), "off" refuses the
+    contract. The entry of a part also has ``"part"`` (1, 2, ...),
+    ``"parts"`` (their number) and ``"norms"`` (the ids of its norms).
+    `creation_gas_limit` (Solidity): the gas that the creation of a monitor
+    may take, by its estimate; the default is the limit of one transaction
+    of EIP-7825 (2**24), None checks no gas."""
     from ..norms import norms_declared
     from .norms_ir import NormsTargetUnsupported, check_versions, unsupported_items
     if target not in ("opa", "solidity") or not norms_declared(sos):
         return []
+    if split not in ("auto", "groups", "off"):
+        raise ValueError(f"split {split!r}: choose auto, groups or off")
     if creation_gas_limit == -1:
         from .solidity.norms_monitor_sol import CREATION_GAS_LIMIT
         creation_gas_limit = CREATION_GAS_LIMIT
@@ -114,12 +129,12 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
         from .solidity.norms_monitor_sol import monitor_name, solidity_ir as ir_of
 
         def gen(sos, contract):
-            return generate_norms_monitor_sol(sos, contract, creation_gas_limit)
+            return generate_norms_monitor_sol(sos, contract, None, creation_gas_limit)
         if versions:
             from .solidity.norms_monitor_sol import generate_norms_monitor_sol_versions
 
             def gen(sos, contract):
-                return generate_norms_monitor_sol_versions(sos, contract, versions,
+                return generate_norms_monitor_sol_versions(sos, contract, versions, None,
                                                            creation_gas_limit)
 
         def monitor_filename(contract_id: str) -> str:
@@ -135,7 +150,76 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
                 check_versions(sos, contract, target)
             ir = ir_of(sos, contract)
             entry["left_out"] = unsupported_items(ir)
+            if target == "solidity" and split == "groups":
+                parts = _solidity_parts(sos, contract, versions, split, creation_gas_limit)
+                if parts:
+                    out += parts
+                    continue
             entry["text"] = gen(sos, contract)
+        except NormsTargetUnsupported as e:
+            from .norms_ir import MonitorTooLarge
+            if isinstance(e, MonitorTooLarge) and split == "auto":
+                parts = _solidity_parts(sos, contract, versions, split, creation_gas_limit)
+                if parts:
+                    out += parts
+                    continue
+            entry["reasons"] = e.reasons
+        out.append(entry)
+    return out
+
+
+def _solidity_parts(sos: SoSDefinition, contract, versions: list, split: str,
+                    creation_gas_limit: int | None) -> list[dict]:
+    """The Solidity monitors of the parts of the norms of `contract` (see
+    `norms_monitors`); empty when the norms form one group, so that the
+    contract keeps the refusal of its monitor."""
+    from .norms_ir import NormsTargetUnsupported, unsupported_items
+    from .norms_split import norm_groups, part_of, sos_with
+    from .solidity.norms_monitor_sol import (
+        generate_norms_monitor_sol, generate_norms_monitor_sol_versions, solidity_ir,
+    )
+    from .emitter import sanitize_id
+    others = [next((c for c in v.contracts if c.id == contract.id), None) for v in versions]
+    groups = norm_groups([contract] + [c for c in others if c is not None])
+    if len(groups) < 2:
+        return []
+
+    def make(ids: list[str], first: bool, name: str | None) -> tuple[str, dict]:
+        part = part_of(contract, ids, first)
+        psos = sos_with(sos, part)
+        if not versions:
+            return (generate_norms_monitor_sol(psos, part, name, creation_gas_limit),
+                    solidity_ir(psos, part))
+        pvers = [v if c is None else sos_with(v, part_of(c, ids, first))
+                 for v, c in zip(versions, others)]
+        return (generate_norms_monitor_sol_versions(psos, part, pvers, name, creation_gas_limit),
+                solidity_ir(psos, part))
+
+    parts: list[list[str]] = []
+    if split == "groups":
+        parts = [list(g) for g in groups]
+    else:
+        current: list[str] = []
+        for g in groups:
+            trial = current + g
+            try:
+                make(trial, not parts, None)
+                current = trial
+            except NormsTargetUnsupported:
+                # too large, mostly; the part is then reported below
+                if current:
+                    parts.append(current)
+                current = list(g)
+        parts.append(current)
+    out = []
+    for k, ids in enumerate(parts, start=1):
+        name = f"{sanitize_id(contract.id)}Part{k}NormsMonitor"
+        entry = {"contract": contract.id, "file": f"{name}.sol", "text": None,
+                 "reasons": [], "left_out": [], "part": k, "parts": len(parts), "norms": ids}
+        try:
+            text, ir = make(ids, k == 1, name)
+            entry["left_out"] = unsupported_items(ir)
+            entry["text"] = text
         except NormsTargetUnsupported as e:
             entry["reasons"] = e.reasons
         out.append(entry)
@@ -143,7 +227,7 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
 
 
 def _generate_target(sos: SoSDefinition, output_dir: Path, target: str,
-                     versions: list | None = None,
+                     versions: list | None = None, split: str = "auto",
                      creation_gas_limit: int | None = -1) -> None:
     versions = list(versions or [])
     if versions and target not in ("solidity", "opa", "unity-csharp"):
@@ -154,7 +238,7 @@ def _generate_target(sos: SoSDefinition, output_dir: Path, target: str,
         _generate_python(sos, output_dir)
     elif target == "solidity":
         from .solidity import generate_solidity
-        monitors = norms_monitors(sos, target, versions, creation_gas_limit)
+        monitors = norms_monitors(sos, target, versions, split, creation_gas_limit)
         generate_solidity(sos, output_dir)
         _write_monitors(output_dir, monitors)
     elif target == "opa":

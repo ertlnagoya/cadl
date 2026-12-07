@@ -82,7 +82,8 @@ class NormsTargetUnsupported(ValueError):
 
 class MonitorTooLarge(NormsTargetUnsupported):
     """The monitor of a contract is estimated above a limit of the EVM
-    (EIP-170, EIP-3860, EIP-7825; cadl 0.3.55)."""
+    (EIP-170, EIP-3860, EIP-7825); a monitor of a part of its norms may fit
+    (cadl 0.3.55, `codegen.norms_split`)."""
 
 
 def regime_data(sos: SoSDefinition, contract: ContractDef) -> dict | None:

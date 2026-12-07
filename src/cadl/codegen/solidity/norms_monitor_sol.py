@@ -680,13 +680,16 @@ def _header(name: str, regimes: dict | None) -> list[str]:
 
 
 def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef,
+                               name: str | None = None,
                                creation_gas_limit: int | None = None) -> str:
     """The Solidity text of the monitor of one contract. Raises
     `NormsTargetUnsupported` for a contract that cannot be monitored, and
     `MonitorTooLarge` for one above a limit of the EVM (EIP-170, EIP-3860,
     and the gas of its creation when `creation_gas_limit` is given, as
-    `norms_monitors` gives CREATION_GAS_LIMIT)."""
+    `norms_monitors` gives CREATION_GAS_LIMIT). `name`: the name of the
+    Solidity contract (default `monitor_name(contract.id)`)."""
     check_contract_id(contract.id)
+    sol_name = name or monitor_name(contract.id)
     from ..norms_ir import regime_data
     regimes = regime_data(sos, contract)
     ir = solidity_ir(sos, contract)
@@ -790,7 +793,7 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef,
         body.append(f"        regime = {_s(regimes['initial'])};")
         body += [f"        _regime({_s(r)}, {str(r in regimes['out']).lower()});"
                  for r in regimes["regimes"]]
-    name = monitor_name(contract.id)
+    name = sol_name
     base = _base(regimes)
     lines = [
         "// SPDX-License-Identifier: Apache-2.0",
@@ -1168,14 +1171,15 @@ VERSIONS_LIBRARIES = {"CadlNormsItems": 2550, "CadlNormsVersions": 13700}
 
 
 def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDef,
-                                        versions: list,
+                                        versions: list, name: str | None = None,
                                         creation_gas_limit: int | None = None) -> str:
     """The Solidity monitor of one contract that follows the versions of a
     run (Appendix K, K.11): `sos` and `versions` (parsed files) are the
     versions; they form one sequence by previous:. The orchestrator sets the
-    version in force with setVersion. `creation_gas_limit`: as for
+    version in force with setVersion. `name`, `creation_gas_limit`: as for
     `generate_norms_monitor_sol`."""
     check_contract_id(contract.id)
+    sol_name = name or monitor_name(contract.id)
     chain, contracts = versions_chain([sos, *versions], contract.id)
     names = chain.names()
     # versions with regime bindings (K.11, "Versions and regimes")
@@ -1360,7 +1364,7 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
     body.append("        NormDef storage d;")
     body += version_lines
 
-    name = monitor_name(contract.id)
+    name = sol_name
     parent = "CadlNormsMonitorRegimesVersions" if regimes else "CadlNormsMonitorVersions"
     lines = [
         "// SPDX-License-Identifier: Apache-2.0",
