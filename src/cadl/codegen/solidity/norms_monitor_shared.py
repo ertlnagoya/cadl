@@ -631,6 +631,265 @@ def _one(text: str, old: str, new: str, count: int = 1) -> str:
     return text.replace(old, new)
 
 
+def _state(t: str) -> str:
+    """The state of the instance in fewer storage words (cadl 0.3.55,
+    docs/design/solidity-shared-model.md, "The state of an instance"): the
+    record of a norm in two words, times as int96 (|t| <= MAX_T < 2^74, a
+    sum of durations < 2^75) and observations as 64 bits; the operators of
+    a norm cleared only for its kind of content and not at the end, when
+    nothing reads them any more; and a name with a value is a known
+    quantity without a word of its own."""
+    t = _one(t, "struct NormRec {\n    uint8 state; uint8 verdict; bool hasAt; int256 activatedAt; int256 act; bool hasSince;\n"
+                "    int256 since; int256 before; uint256 from;\n}",
+             "struct NormRec {\n    uint8 state; uint8 verdict; bool hasAt; bool hasSince; int64 act; uint64 from; int96 before;\n"
+             "    int96 activatedAt; int96 since;\n}")
+    t = _one(t, "if (r.state == ACTIVE && r.hasSince) r.before += t - r.since;",
+             "if (r.state == ACTIVE && r.hasSince) r.before = int96(r.before + (t - r.since));")
+    t = _one(t, "        r.since = t;\n", "        r.since = int96(t);\n")
+    t = _one(t, "if (!r.hasAt) { r.hasAt = true; r.activatedAt = t; r.act = int256(n); }",
+             "if (!r.hasAt) { r.hasAt = true; r.activatedAt = int96(t); r.act = int64(int256(n)); }")
+    t = _one(t, """    if (st >= FULFILLED) {
+        CadlNormsWindows.clear(m.windows[i]);
+        CadlNormsMulti.clear(m.multis[i]);
+        if (m.hasGeneral) CadlNormsMulti.gclear(m.generals[i]);
+    }""", """    if (st >= FULFILLED && !m.ended) {
+        uint8 tm = mhead(m.data, i).tmode;
+        if (tm == 1) CadlNormsWindows.clear(m.windows[i]);
+        else if (tm == 2) CadlNormsMulti.clear(m.multis[i]);
+        else if (tm == 3) CadlNormsMulti.gclear(m.generals[i]);
+    }""")
+    t = _one(t, "m.recs[rp].from = n + 1;", "m.recs[rp].from = uint64(n + 1);")
+    # a name with a value is known: its history is never shortened
+    t = _one(t, "if (data.known[h]) { (Val memory v, ) = lookup(data, nd.s1, p); return v; }",
+             "if (data.history[h].length > 0 || data.known[h]) { (Val memory v, ) = lookup(data, nd.s1, p); return v; }")
+    t = _one(t, """    function makeKnown(bytes32 h) internal {
+        if (m.data.known[h]) return;
+        require(""", """    function makeKnown(bytes32 h) internal {
+        if (newKnown(h)) m.data.known[h] = true;
+    }
+
+    /// Whether the name with the hash h is not yet a known quantity; refuses
+    /// it as makeKnown does. A value makes a name known (record): its
+    /// history is not empty.
+    function newKnown(bytes32 h) internal view returns (bool) {
+        if (m.data.history[h].length > 0 || m.data.known[h]) return false;
+        require(""")
+    t = _one(t, """first observation; give it in begin()");
+        m.data.known[h] = true;
+    }""", """first observation; give it in begin()");
+        return true;
+    }""")
+    t = _one(t, "            makeKnown(h);\n            prune(h);", "            newKnown(h);\n            prune(h);")
+    # the values of a quantity (see _HISTORY)
+    t = _one(t, "    mapping(bytes32 => Stored[]) history;\n",
+             "    mapping(bytes32 => uint256) history;   // a quantity: its last value, count and first kept (hpush)\n"
+             "    mapping(bytes32 => mapping(uint256 => uint256)) hold;  // its values before the last\n"
+             "    mapping(bytes32 => mapping(uint256 => Stored)) wide;   // a value that is not in its word\n")
+    t = _one(t, "library CadlNormsEval {", _HISTORY + "library CadlNormsEval {")
+    i = t.index("        bytes32 k = keccak256(bytes(key));\n        Stored[] storage h = data.history[k];")
+    j = t.index("        return (stored(h[lo]), true);\n", i) + len("        return (stored(h[lo]), true);\n")
+    t = t[:i] + "        return hfind(data, keccak256(bytes(key)), p);\n" + t[j:]
+    t = _one(t, "            m.data.history[h].push(Stored(n, values[i].k, values[i].n, values[i].s));",
+             "            hpush(m.data, h, n, values[i]);")
+    i = t.index("    function prune(bytes32 h) internal {\n")
+    j = t.index("        m.data.head[h] = first;\n    }\n", i) + len("        m.data.head[h] = first;\n    }\n")
+    t = t[:i] + """    function prune(bytes32 h) internal {
+        uint256 meta = m.data.history[h];
+        uint256 first = meta >> 201;
+        uint256 len = meta >> 169 & 0xffffffff;
+        uint256 stop = first + 4;
+        uint256 from = first;
+        while (first < stop && first + 1 < len && hent(m.data, h, first + 1, meta) >> 137 <= m.data.keepFrom) {
+            if (m.data.hold[h][first] >> 128 & 1 == 1) delete m.data.wide[h][first];
+            delete m.data.hold[h][first];
+            first++;
+        }
+        if (first != from) m.data.history[h] = meta & ((1 << 201) - 1) | first << 201;
+    }
+""" + t[j:]
+    t = _one(t, "data.history[h].length > 0 || data.known[h]", "data.history[h] != 0 || data.known[h]")
+    t = _one(t, "m.data.history[h].length > 0 || m.data.known[h]", "m.data.history[h] != 0 || m.data.known[h]")
+    # at the end, only the operators of the norm's kind of content
+    t = _one(t, "&& (CadlNormsWindows.pending(m.windows[i]) || m.multis[i].pend || (m.hasGeneral && m.generals[i].pend))) continue;",
+             "&& (d.tmode == 1 ? CadlNormsWindows.pending(m.windows[i])\n"
+             "                    : d.tmode == 2 ? m.multis[i].pend : d.tmode == 3 && m.generals[i].pend)) continue;")
+    return t
+
+
+def _status(t: str) -> str:
+    """The state, verdict and flags of every norm in 16 bits of Monitor.sw,
+    16 norms to a word (see nget), and the times of a norm in its record,
+    read only when written."""
+    t = _one(t, "struct NormRec {\n    uint8 state; uint8 verdict; bool hasAt; bool hasSince; int64 act; uint64 from; int96 before;\n"
+                "    int96 activatedAt; int96 since;\n}",
+             "struct NormRec { int64 act; uint64 from; int96 before; int96 activatedAt; int96 since; }")
+    t = _one(t, "    uint256 nNorms;\n    uint256 nRules;\n",
+             "    uint256 nNorms;\n    uint256 nRules;\n"
+             "    // norm i: bits 16 * (i % 16) on of word i / 16, see nget\n"
+             "    mapping(uint256 => uint256) sw;\n")
+    i = t.index("function setSt(Monitor storage m, uint256 i, uint8 st, uint256 n, int256 t) {")
+    j = t.index("\nfunction elapsed(", i)
+    t = t[:i] + _SET_ST + t[j:]
+    t = _one(t, """    NormRec storage r = m.recs[i];
+    if (r.state == ACTIVE && r.hasSince) return r.before + (t - r.since);
+    return r.before;""", """    uint256 b = nget(m, i);
+    if (b & 7 == ACTIVE && b >> 7 & 1 == 1) return nbefore(m, i, b) + (t - nsince(m, i, b));
+    return nbefore(m, i, b);""")
+    # settle
+    t = _one(t, """            NormRec storage r = m.recs[i];
+            if (r.state >= FULFILLED) continue;
+            bool inForce = r.state == ACTIVE || r.state == SUSPENDED;
+            if (inForce && r.hasAt && r.act == int256(n))""", """            uint256 b = nget(m, i);
+            if (b & 7 >= FULFILLED) continue;
+            bool inForce = b & 7 == ACTIVE || b & 7 == SUSPENDED;
+            if (inForce && b >> 6 & 1 == 1 && (b >> 8 & 1 == 1 ? int256(m.recs[i].act) : int256(0)) == int256(n))""")
+    # stateHash: a norm never active has its times zero (and act -1)
+    t = _one(t, """            NormRec storage r = m.recs[i];
+            h = keccak256(abi.encode(h, r.state, r.verdict, r.hasAt, r.activatedAt, r.hasAt ? int256(r.act) : int256(-1),
+                                     r.hasSince, r.since, r.before, r.from));""", """            uint256 b = nget(m, i);
+            if (b >> 6 & 1 == 0) {
+                h = keccak256(abi.encode(h, b & 7, b >> 3 & 3, false, 0, int256(-1), b >> 7 & 1 == 1, 0, 0, 0));
+                continue;
+            }
+            NormRec memory r;
+            if (b >> 8 & 1 == 1) { r.act = m.recs[i].act; r.from = m.recs[i].from; r.before = m.recs[i].before; }
+            if (b >> 9 & 1 == 1) { r.activatedAt = m.recs[i].activatedAt; r.since = m.recs[i].since; }
+            h = keccak256(abi.encode(h, b & 7, b >> 3 & 3, true, r.activatedAt, r.act,
+                                     b >> 7 & 1 == 1, r.since, r.before, r.from));""")
+    t = _one(t, """            NormRec storage r = m.recs[i];
+            if (!d.hasDeadline || r.state != ACTIVE ||""", """            if (!d.hasDeadline || nget(m, i) & 7 != ACTIVE ||""")
+    t, c = re.subn(r"m\.recs\[(\w+)\]\.state\b", r"uint8(nget(m, \1) & 7)", t)
+    assert c >= 8, c
+    t, c = re.subn(r"m\.recs\[(\w+)\]\.verdict\b", r"uint8(nget(m, \1) >> 3 & 3)", t)
+    assert c >= 4, c
+    # `from` is read only for a norm that has one (bit 5)
+    t = _one(t, "            m.recs[rp].from = uint64(n + 1);\n",
+             "            m.recs[rp].from = uint64(n + 1);\n"
+             "            m.sw[rp >> 4] |= (1 << 5 | 1 << 8) << ((rp & 15) << 4);\n")
+    t = _one(t, "if (n < m.recs[i].from) continue;", "if (nget(m, i) >> 5 & 1 == 1 && n < m.recs[i].from) continue;")
+    return t
+
+
+def _words(t: str) -> str:
+    """Fewer words written per observation: the counters of the instance
+    in one word, keepFrom beside hasLifecycle (set at initialize), and
+    the check of a new quantity only after the first observation."""
+    t = _one(t, "    uint256 observations;      // observations of the instance so far\n    int256 lastT;\n",
+             "    uint64 observations;       // observations of the instance so far\n    int96 lastT;\n")
+    t = _one(t, "        m.lastT = t;\n", "        m.lastT = int96(t);\n")
+    t = _one(t, "        m.observations = n + 1;\n", "        m.observations = uint64(n + 1);\n")
+    t = _one(t, "    bool hasLifecycle;\n", "    bool hasLifecycle;\n    uint64 keepFrom;                      // no lookup reads an observation before it\n")
+    t = _one(t, "    uint256 keepFrom;                     // no lookup reads an observation before it\n", "")
+    t = _one(t, "        m.data.keepFrom = keep;\n", "        m.data.keepFrom = uint64(keep);\n")
+    # every name may become a quantity at the first observation (makeKnown)
+    t = _one(t, "            newKnown(h);\n            prune(h);", "            if (n > 0) newKnown(h);\n            prune(h);")
+    return t
+
+
+# setSt with the bits of the norm in Monitor.sw (see _status).
+_SET_ST = """/// The bits of norm i in Monitor.sw: its state (bits 0 to 2), verdict (3
+/// and 4), whether it has a `from` (5), hasAt (6), hasSince (7), and
+/// whether its record has words written: act, from and before (8),
+/// activatedAt and since (9). A word not written is zero.
+function nget(Monitor storage m, uint256 i) view returns (uint256) {
+    return m.sw[i >> 4] >> ((i & 15) << 4) & 0xffff;
+}
+
+function nbefore(Monitor storage m, uint256 i, uint256 b) view returns (int256) {
+    return b >> 8 & 1 == 1 ? int256(m.recs[i].before) : int256(0);
+}
+
+function nsince(Monitor storage m, uint256 i, uint256 b) view returns (int256) {
+    return b >> 9 & 1 == 1 ? int256(m.recs[i].since) : int256(0);
+}
+
+function setSt(Monitor storage m, uint256 i, uint8 st, uint256 n, int256 t) {
+    NormRec storage r = m.recs[i];
+    uint256 b = nget(m, i);
+    if (b & 7 == ACTIVE && b >> 7 & 1 == 1) {
+        r.before = int96(nbefore(m, i, b) + (t - nsince(m, i, b)));
+        b |= 1 << 8;
+    }
+    b = b & ~uint256(7) | st;
+    if (st == ACTIVE) {
+        // a norm never active has every time zero: only others are written
+        bool first = b >> 6 & 1 == 0;
+        if (!first || t != 0) { r.since = int96(t); b |= 1 << 9; }
+        b |= 1 << 7;
+        if (first) {
+            b |= 1 << 6;
+            if (t != 0) { r.activatedAt = int96(t); b |= 1 << 9; }
+            if (n != 0) { r.act = int64(int256(n)); b |= 1 << 8; }
+        }
+    }
+    if (st == VIOLATED) b = b & ~uint256(0x18) | uint256(m.failed ? V_EXCUSED : V_VIOLATED) << 3;
+    else if (st == FULFILLED || st == DISCHARGED) b = b & ~uint256(0x18) | uint256(V_FULFILLED) << 3;
+    uint256 sh = (i & 15) << 4;
+    m.sw[i >> 4] = m.sw[i >> 4] & ~(uint256(0xffff) << sh) | b << sh;
+    if (st >= FULFILLED && !m.ended) {
+        uint8 tm = mhead(m.data, i).tmode;
+        if (tm == 1) CadlNormsWindows.clear(m.windows[i]);
+        else if (tm == 2) CadlNormsMulti.clear(m.multis[i]);
+        else if (tm == 3) CadlNormsMulti.gclear(m.generals[i]);
+    }
+}
+"""
+
+
+# The values of a quantity: EvalData.history holds, in one word, the last
+# value (bits 0 to 168), the count of values (169 to 200) and the first
+# value kept (201 to 232, see prune); hold, the values before the last. A
+# value is its observation (bits 137 to 168), its kind (129 to 136), whether
+# it is in EvalData.wide (bit 128: a string, or a number beyond int128) and
+# the number as int128.
+_HISTORY = """// The values of a quantity (cadl 0.3.55): the last one in the word of the
+// quantity with their count and the first kept, the others a word each.
+uint256 constant H_E = (1 << 169) - 1;
+
+function hpush(EvalData storage data, bytes32 h, uint256 n, ValIn calldata v) {
+    require(n >> 32 == 0, "an instance has at most 2**32 observations");
+    uint256 meta = data.history[h];
+    uint256 len = meta >> 169 & 0xffffffff;
+    if (len > 0) data.hold[h][len - 1] = meta & H_E;
+    uint256 w = n << 137 | uint256(v.k) << 129;
+    if (v.k != K_T && v.n >= type(int128).min && v.n <= type(int128).max) {
+        w |= uint256(uint128(int128(v.n)));
+    } else {
+        w |= 1 << 128;
+        data.wide[h][len] = Stored(n, v.k, v.n, v.s);
+    }
+    data.history[h] = (meta >> 201) << 201 | (len + 1) << 169 | w;
+}
+
+/// Value i of the quantity with the hash h, whose word is meta.
+function hent(EvalData storage data, bytes32 h, uint256 i, uint256 meta) view returns (uint256) {
+    return i + 1 == (meta >> 169 & 0xffffffff) ? meta & H_E : data.hold[h][i];
+}
+
+function hval(EvalData storage data, bytes32 h, uint256 i, uint256 w) view returns (Val memory) {
+    uint8 k = uint8(w >> 129);
+    if (k == K_U) return Val(K_U, 0, "");
+    if (w >> 128 & 1 == 1) { Stored storage s = data.wide[h][i]; return Val(s.k, s.n, s.s); }
+    return Val(k, int256(int128(uint128(w))), "");
+}
+
+/// The value of the quantity with the hash k at observation p: the last
+/// one at or before p, by a binary search over the values kept.
+function hfind(EvalData storage data, bytes32 k, uint256 p) view returns (Val memory, bool) {
+    uint256 meta = data.history[k];
+    uint256 lo = meta >> 201;
+    uint256 hi = meta >> 169 & 0xffffffff;
+    if (lo >= hi || hent(data, k, lo, meta) >> 137 > p) return (Val(K_U, 0, ""), false);
+    while (hi - lo > 1) {
+        uint256 mid = (lo + hi) / 2;
+        if (hent(data, k, mid, meta) >> 137 <= p) lo = mid; else hi = mid;
+    }
+    return (hval(data, k, lo, hent(data, k, lo, meta)), true);
+}
+
+"""
+
+
 def shared_base(base: str) -> str:
     """The base contract of the shared form, from that of the per-instance form."""
     t = base
@@ -682,7 +941,10 @@ def shared_base(base: str) -> str:
     t = _one(t, "!m.temporalName[h]", "!mtname(m.data, h)")
     # the record of a norm starts zero: act is read only once the norm was active
     t = _one(t, "if (inForce && r.act == int256(n))", "if (inForce && r.hasAt && r.act == int256(n))")
-    t = _one(t, "r.hasAt, r.activatedAt, r.act,", "r.hasAt, r.activatedAt, r.hasAt ? r.act : int256(-1),")
+    t = _one(t, "r.hasAt, r.activatedAt, r.act,", "r.hasAt, r.activatedAt, r.hasAt ? int256(r.act) : int256(-1),")
+    t = _state(t)
+    t = _status(t)
+    t = _words(t)
     # the contract: the instance is a clone
     t = _one(t, "    string public contractId;\n    Monitor internal m;\n",
              "    Monitor internal m;\n    bool private initialized;\n")
@@ -816,9 +1078,9 @@ def generate_shared(sos: SoSDefinition, contract: ContractDef, name: str | None 
 
 # An upper estimate of the runtime code of the implementation (bytes): it
 # does not depend on the model; measured with solc 0.8.24 and 0.8.37, 1 and
-# 200 runs (22 149 at most, with the calls of the compiled contents and
-# terms), plus 3 %.
-SHARED_RUNTIME = 22800
+# 200 runs (23 198 at most, with the calls of the compiled contents and
+# terms and the packed state of the instance), plus about 0.5 %.
+SHARED_RUNTIME = 23300
 
 
 def shared_report(text: str) -> str:

@@ -109,7 +109,7 @@ def _fn(md: dict, i: int) -> str:
         else:
             if s1 == b"state":
                 body += "        if (data.hasLifecycle) return Val(K_T, 0, data.obsSt[p]);\n"
-            body += ("        if (data.known[h]) { (Val memory v, ) = lk(data, h, p); return v; }\n"
+            body += ("        if (data.history[h] != 0 || data.known[h]) { (Val memory v, ) = lk(data, h, p); return v; }\n"
                      f"        return Val(K_S, 0, {_str(s1)});\n")
     elif op == OP_SYM:
         text = s1 if ik == I_NONE else s1 + b"[" + s2 + b"]"
@@ -148,15 +148,7 @@ def _fn(md: dict, i: int) -> str:
 
 _HELPERS = """    /// CadlNormsEval.lookup with the key hashed.
     function lk(EvalData storage data, bytes32 k, uint256 p) private view returns (Val memory v, bool found) {
-        Stored[] storage h = data.history[k];
-        uint256 lo = data.head[k];
-        uint256 hi = h.length;
-        if (lo >= hi || h[lo].idx > p) return (Val(K_U, 0, ""), false);
-        while (hi - lo > 1) {
-            uint256 mid = (lo + hi) / 2;
-            if (h[mid].idx <= p) lo = mid; else hi = mid;
-        }
-        return (CadlNormsEval.stored(h[lo]), true);
+        return hfind(data, k, p);
     }
 
     /// CadlNormsValues.binop, inside the library (no call).

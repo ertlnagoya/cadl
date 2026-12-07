@@ -113,6 +113,24 @@ def test_evm_compiled_contents_in_libraries(nodes, terms, tmp_path, monkeypatch)
     assert (len(libs) > 4) if nodes else libs == []
 
 
+@needs_evm
+def test_evm_values_beyond_one_word(tmp_path, monkeypatch):
+    """A value of a quantity is one storage word with the number as int128;
+    a string, or a number beyond int128 (here 10**33 and -10**40 times
+    10**6), is kept apart (EvalData.wide), and the values read back are
+    the same as `cadl norms-eval` reads, also after earlier ones are pruned."""
+    _memoize_parser(monkeypatch)
+    vocab = dict(_RICH, values=dict(_RICH["values"]))
+    vocab["values"]["R[1].load"] = [0, 10**33, -(10**33), 9, 12, None]
+    vocab["values"]["R[1].temp"] = [20, 10**40, -(10**40), 95, None]
+    vocab["values"]["demand"] = [0, 2**130, 4, None]
+    sos = parse_file(RICH)
+    rng = random.Random(20261209)
+    traces = [_random_trace(rng, vocab) for _ in range(_count(4))]
+    refs, got = _evm_shared(sos, traces, tmp_path)
+    assert S.compare(refs, got) == []
+
+
 def test_compiled_roots_read_only_values():
     """A compiled root and the nodes below it are literals, names, quantities,
     the request, NOT, AND, OR, comparisons and IN; every other node is
