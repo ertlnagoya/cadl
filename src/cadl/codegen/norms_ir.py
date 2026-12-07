@@ -402,10 +402,6 @@ def build_ir(sos: SoSDefinition, contract: ContractDef) -> dict:
             "deadline": x.deadline,
             "target": d.id in eng.targets,
         }
-        if d.kind == "permission" and x.deadline is not None:
-            reasons.append(f"{where}: a permission with a deadline (it lapses at the "
-                           "deadline) is not translated")
-            continue
         try:
             # the engine refuses a norm it could not judge (N-16), so every
             # norm here has its terms

@@ -223,7 +223,7 @@ w_has(a, id) if {
 w_elapsed(rec, tt) := elapsed(rec, tt)
 
 w_late(rec, nd, tt) if {
-	nd.kind in {"obligation", "prohibition"}
+	nd.kind in {"obligation", "prohibition", "permission"}
 	nd.deadline != null
 	count(rec.cands) == 0
 	not qle(elapsed(rec, tt), nd.deadline)
@@ -251,6 +251,11 @@ w_carried(rec, a, b) := w_set(rec, {"cands": []}) if {
 
 w_carry_late(rec, nd, tt, k, fa) := [true, setst(rec, "violated", tt, k, fa), true] if {
 	nd.kind == "obligation"
+	rec.state in {"active", "suspended"}
+	w_late(rec, nd, tt)
+} else := [true, setst(rec, "discharged", tt, k, fa), false] if {
+	# a permission whose new deadline has passed has lapsed
+	nd.kind == "permission"
 	rec.state in {"active", "suspended"}
 	w_late(rec, nd, tt)
 } else := [true, setst(rec, "fulfilled", tt, k, fa), false] if {
@@ -303,7 +308,7 @@ w_transform_rec(rec, nd, tf, tt, k, fa) := w_set(setst(rec, "active", tt, k, fa)
 } else := rec
 
 w_tf_before(nd, e) := e if {
-	nd.kind in {"obligation", "prohibition"}
+	nd.kind in {"obligation", "prohibition", "permission"}
 } else := qz
 
 w_added_rec(rec, nd, table, ids, tt, k, fa) := setst(rec, "active", tt, k, fa) if {

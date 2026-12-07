@@ -18,9 +18,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   the boundary (G.5) the flag of such a permission is false at a message
   later than the deadline, also before an observation discharges it, and
   a delegation from it is no longer valid then. The norms monitors of the
-  OPA and Solidity targets leave out a contract with such a permission and
-  say why. `cadl norms-check` translates it; a permission is checked only
-  for whether it can be activated, which the deadline does not change.
+  OPA and Solidity targets evaluate it too, also with versions.
+  `cadl norms-check` models the lapse with the active time of the
+  permission, as for an obligation.
 
 ## [0.3.54] — 2026-12-04
 

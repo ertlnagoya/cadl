@@ -125,8 +125,8 @@ SOLC_CHECKED = ("0.8.24", "0.8.37")
 # the constructor). Measured with the versions above, the optimizer with 1
 # and with 200 runs, plus 3 %; tests/test_norms_monitor_targets.py checks
 # them against solc.
-RUNTIME_ESTIMATE = {"monitor": 17250, "CadlNormsValues": 7810, "CadlNormsEval": 11550,
-                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 12200,
+RUNTIME_ESTIMATE = {"monitor": 17300, "CadlNormsValues": 7810, "CadlNormsEval": 11550,
+                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 12760,
                     "CadlNormsMulti": 16270}
 
 

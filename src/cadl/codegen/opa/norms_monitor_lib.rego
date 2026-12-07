@@ -965,6 +965,12 @@ undecided(i, cands) := [k | some k in cands; vk(cval(i, k)) == "D"]
 judge_content(rec, i, nd) := content_judge(rec, i, nd) if {
 	rec.state == "active"
 	nd.kind in {"obligation", "prohibition"}
+} else := set_now(rec, "discharged") if {
+	# a permission lapses when its deadline has passed (F.5, item 4)
+	rec.state == "active"
+	nd.kind == "permission"
+	nd.deadline != null
+	not is_open(rec, nd)
 } else := rec
 
 judge_until(rec, nd) := set_now(rec, "discharged") if {
@@ -1211,7 +1217,7 @@ next_deadline(st) := qf(first) if {
 	dues := [due(st.norms[i], nd, st.t) |
 		some i, nd in model.norms
 		nd.deadline != null
-		nd.kind in {"obligation", "prohibition"}
+		nd.kind in {"obligation", "prohibition", "permission"}
 		st.norms[i].state == "active"
 		qle(elapsed(st.norms[i], st.t), nd.deadline)
 	]

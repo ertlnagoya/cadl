@@ -248,7 +248,7 @@ library CadlNormsVersions {
             if (q == 0 || m.recs[q - 1 - x.lb].state != INACTIVE) continue;
             uint256 w = q - 1 - x.lb;
             uint8 kind = m.normDefs[m.dp[w]].kind;
-            m.recs[w].before = kind == OBLIGATION || kind == PROHIBITION ? x.tfe[k] : int256(0);
+            m.recs[w].before = kind != POWER ? x.tfe[k] : int256(0);
             setSt(m, w, ACTIVE, n, t);
         }
         for (uint256 j = 0; j < x.cb; j++) {
@@ -309,13 +309,14 @@ library CadlNormsVersions {
             if (m.hasGeneral) CadlNormsMulti.gclear(m.generals[m.sl[od]]);
         }
         NormDef storage d = m.normDefs[nd];
-        if ((d.kind != OBLIGATION && d.kind != PROHIBITION) || !d.hasDeadline
-            || elapsed(m, o, t) <= d.deadline) return;
+        if (d.kind == POWER || !d.hasDeadline || elapsed(m, o, t) <= d.deadline) return;
         if (same && (CadlNormsWindows.pending(m.windows[s]) || m.multis[s].pend
                      || (m.hasGeneral && m.generals[s].pend))) return;
         if (d.kind == OBLIGATION) {
             setSt(m, o, VIOLATED, n, t);
             m.amendViolated.push(m.idh[nd]);
+        } else if (d.kind == PERMISSION) {
+            setSt(m, o, DISCHARGED, n, t);      // the permission has lapsed
         } else {
             setSt(m, o, FULFILLED, n, t);
         }
