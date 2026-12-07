@@ -72,6 +72,7 @@ from typing import Any
 from . import agents as G
 from .ast_nodes import ActorRef, SoSDefinition
 from .norms_eval import (
+    _plain as _json_numbers,
     _END_LAST,
     UNKNOWN,
     NormsEvalError,
@@ -492,9 +493,10 @@ class _BoundaryTerm(_Term):
     def unbound_in_arguments(self) -> list[str]:
         """The free index variables in the arguments of a message event
         that the contract instance does not bind."""
-        if self.kind != "message" or not self.msg_args:
+        if self.kind != "message" or not (self.msg_args or self.msg_kwargs):
             return []
-        names = {v for a in self.msg_args for v in G.predicate_index_vars(a)}
+        names = {v for a in list(self.msg_args or []) + list((self.msg_kwargs or {}).values())
+                 for v in G.predicate_index_vars(a)}
         return sorted(names - set(self.ev.bindings))
 
     def matching_messages(self, k: int) -> list[dict]:
@@ -503,11 +505,12 @@ class _BoundaryTerm(_Term):
             return super().matching_messages(k)
         # Whether the arguments are those of the event is unknown: the
         # messages that match in sender, receiver and name occur, or none.
-        args, self.msg_args = self.msg_args, None
+        args, kwargs = self.msg_args, self.msg_kwargs
+        self.msg_args = self.msg_kwargs = None
         try:
             candidates = super().matching_messages(k)
         finally:
-            self.msg_args = args
+            self.msg_args, self.msg_kwargs = args, kwargs
         if candidates:
             self.ev.warn(
                 f"the index '{names[0]}' in the arguments of '{self.text}' is not bound: "
@@ -1483,7 +1486,8 @@ class AgentsRuntime:
         for e in created:
             if e["name"] in G.HOLD_EVENTS:
                 hold_id = None
-                if m is not None and e["performer"] is not None and m["args"] \
+                if m is not None and e["performer"] is not None \
+                        and isinstance(m["args"], list) and m["args"] \
                         and isinstance(m["args"][0], str):
                     hold_id = m["args"][0]          # the first argument (G.6)
                 self._events.append((e["name"], hold_id, e["performer"], inst.key))
@@ -1630,7 +1634,10 @@ class AgentsRuntime:
                 instances.append({"contract": c["id"], "instance": inst.name,
                                   "bindings": dict(inst.bindings),
                                   "in_force": in_force, "derived": derived})
-        inp = {"message": self._head(m), "now": self._time(t), "instances": instances}
+        head = self._head(m)
+        if head is not None:
+            head["args"] = _json_numbers(m.get("args", []))   # compared at the boundary (G.4)
+        inp = {"message": head, "now": self._time(t), "instances": instances}
         if "regimes" in self.policy:
             inp["regime"] = self.regime        # A.7.1; G.5 reads it (agents-decide)
         return inp

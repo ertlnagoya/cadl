@@ -180,6 +180,9 @@ def is_static(contract: ContractDef, norm: NormDef) -> bool:
         fb = parse_message_event(od.fallback)
         if fb is not None:
             refs += [fb.sender, fb.receiver]
+    spec = message_arg_items(msg.text)
+    if spec and any("var" in item for _k, item in spec["items"]):
+        return False            # a name read from the bindings of the instance
     return all(r["kind"] != "var" for r in refs)
 
 
@@ -284,7 +287,73 @@ def message_args(text: str | None) -> list:
         call = parse_expr(m.group(3).strip())
     except Exception:
         return []
-    return list(call.args) if isinstance(call, FunctionCall) else []
+    if not isinstance(call, FunctionCall):
+        return []
+    return list(call.args) + list((call.kwargs or {}).values())
+
+
+def _arg_item(expr: Any) -> dict | None:
+    """An argument of the message of a norm as the boundary compares it
+    (G.4): a literal, or a name read from the bindings of the contract
+    instance; None for any other expression, which is not considered."""
+    from .ast_nodes import ActorRef, BoolLiteral, FloatLiteral, IntLiteral, StringLiteral
+    if isinstance(expr, BoolLiteral):
+        return {"lit": expr.value}
+    if isinstance(expr, IntLiteral):
+        return {"lit": expr.value}
+    if isinstance(expr, FloatLiteral):
+        v = expr.value
+        return {"lit": int(v) if float(v).is_integer() else float(v)}
+    if isinstance(expr, StringLiteral):
+        return {"lit": expr.value}
+    if isinstance(expr, ActorRef) and expr.index is None:
+        return {"var": expr.name}
+    return None
+
+
+def message_arg_items(text: str | None) -> dict | None:
+    """The arguments of a message event as the boundary compares them
+    (G.4): ``{"kind": "list", "count": n, "items": [[position, item]]}``
+    for positional arguments, ``{"kind": "named", "items": [[name, item]]}``
+    for named ones, where an item is ``{"lit": value}`` or ``{"var":
+    name}``; arguments of another form are left out (G-14). None when no
+    argument is compared."""
+    from .ast_nodes import FunctionCall
+    from .parser import parse_expr
+    m = _MESSAGE_EVENT_RE.match(text.strip()) if text and "->" in text else None
+    if not m:
+        return None
+    try:
+        call = parse_expr(m.group(3).strip())
+    except Exception:
+        return None
+    if not isinstance(call, FunctionCall):
+        return None
+    if call.kwargs:
+        items = [[k, it] for k, e in call.kwargs.items() if (it := _arg_item(e)) is not None]
+        return {"kind": "named", "items": items} if items else None
+    items = [[j, it] for j, e in enumerate(call.args) if (it := _arg_item(e)) is not None]
+    return {"kind": "list", "count": len(call.args), "items": items} if items else None
+
+
+def ignored_args(text: str | None) -> list[str]:
+    """The arguments of a message event that the boundary does not
+    compare (G-14): neither a literal nor a name."""
+    from .ast_nodes import FunctionCall
+    from .parser import parse_expr
+    from .unparse import expr_to_source
+    m = _MESSAGE_EVENT_RE.match(text.strip()) if text and "->" in text else None
+    if not m:
+        return []
+    try:
+        call = parse_expr(m.group(3).strip())
+    except Exception:
+        return []
+    if not isinstance(call, FunctionCall):
+        return []
+    named = [(f"{k} = ", e) for k, e in (call.kwargs or {}).items()]
+    return [p + expr_to_source(e) for p, e in [("", a) for a in call.args] + named
+            if _arg_item(e) is None]
 
 
 def contract_expressions(contract: ContractDef) -> list[tuple]:
@@ -463,6 +532,7 @@ def build_policy(sos: SoSDefinition, regimes: bool = False) -> dict:
                 "sender": msg.sender,
                 "receiver": msg.receiver,
                 "name": msg.name,
+                "args": message_arg_items(msg.text),
                 "escalate": parse_ref(od.escalate_to) if od and od.escalate_to else None,
                 "escalate_to": od.escalate_to if od else None,
                 "timeout_ms": od.timeout_ms if od else None,
@@ -631,6 +701,9 @@ def _check_input(inp) -> tuple[dict, dict, str, list | None]:
     name = msg.get("name")
     if not isinstance(name, str) or not name:
         raise AgentsInputError(f"message.name must be a message name, got {name!r}")
+    if "args" in msg and not isinstance(msg["args"], (list, dict)):
+        raise AgentsInputError("message.args must be a list (positional arguments) or an "
+                               "object (named arguments)")
     now = inp.get("now")
     if now is not None and not isinstance(now, (str, int, float)):
         raise AgentsInputError("'now' must be a time stamp (text or number)")
@@ -667,6 +740,13 @@ def _check_input(inp) -> tuple[dict, dict, str, list | None]:
     return actors[0], actors[1], name, out
 
 
+def _input_args(inp: dict) -> Any:
+    """The arguments of the message of a checked policy input, or
+    _NO_ARGS when it gives none (then a norm that compares arguments
+    matches unknown, G.4)."""
+    return inp["message"].get("args", _NO_ARGS)
+
+
 def _in_force(norm: dict, inst: dict):
     """The in-force flag: a static norm is in force; for the others the
     flag comes from the input and a missing entry is unknown (G.10)."""
@@ -675,7 +755,47 @@ def _in_force(norm: dict, inst: dict):
     return inst["in_force"].get(norm["id"])
 
 
-def _applies(policy, norm, sender, receiver, name, inst):
+_NO_ARGS = object()     # the message of the input has no "args"
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Equality of two values as in F.5: a truth value is not a number."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b
+    return a == b
+
+
+def args_match(norm: dict, args: Any, bindings: dict):
+    """The arguments of the message of a norm against those of a message
+    (G.4): true, false, or unknown (None) when the input has no arguments
+    or a name is not bound by the contract instance."""
+    spec = norm.get("args")
+    if spec is None:
+        return True
+    if args is _NO_ARGS:
+        return None
+    if spec["kind"] == "named":
+        if not isinstance(args, dict):
+            return False
+    elif not isinstance(args, list) or len(args) != spec["count"]:
+        return False
+    out = True
+    for key, item in spec["items"]:
+        if spec["kind"] == "named" and key not in args:
+            return False
+        if "lit" in item:
+            want = item["lit"]
+        else:
+            want = bindings.get(item["var"])
+            if want is None:
+                out = None
+                continue
+        if not _same(want, args[key]):
+            return False
+    return out
+
+
+def _applies(policy, norm, sender, receiver, name, inst, args=_NO_ARGS):
     """G.5: a norm instance in force applies when its content matches the
     message and the sender of the message is its bearer."""
     if norm["name"] != name:
@@ -685,11 +805,13 @@ def _applies(policy, norm, sender, receiver, name, inst):
         ref_match(policy, norm["sender"], sender, b),
         ref_match(policy, norm["receiver"], receiver, b),
         ref_match(policy, norm["bearer"], sender, b),
+        args_match(norm, args, b),
         _in_force(norm, inst),
     )
 
 
-def _derived_applies(policy, contract, norm, entry, sender, receiver, name, inst) -> bool:
+def _derived_applies(policy, contract, norm, entry, sender, receiver, name, inst,
+                     args=_NO_ARGS) -> bool:
     """A derived instance of the input applies when the content matches
     with the holder as sender (G.5). The input lists the instances the
     runtime found valid (G.7); what can be read from the file is tested
@@ -701,6 +823,8 @@ def _derived_applies(policy, contract, norm, entry, sender, receiver, name, inst
         return False
     b = inst["bindings"]
     if ref_match(policy, norm["receiver"], receiver, b) is not True:
+        return False
+    if args_match(norm, args, b) is not True:
         return False
     if _in_force(norm, inst) is not True:
         return False
@@ -793,7 +917,7 @@ def _running(contract: dict, instances: list | None) -> list:
     return [i for i in instances if i["contract"] == contract["id"]]
 
 
-def _grounds(policy, contract, running, sender, receiver, name) -> list:
+def _grounds(policy, contract, running, sender, receiver, name, args=_NO_ARGS) -> list:
     """Step 3.2: the prohibitions of a contract that apply to the message,
     each with the running instances in which it applies. Unknown is
     fail-closed: the prohibition applies."""
@@ -802,7 +926,7 @@ def _grounds(policy, contract, running, sender, receiver, name) -> list:
         if n["kind"] != "prohibition":
             continue
         where = [i for i in running
-                 if _applies(policy, n, sender, receiver, name, i) is not False]
+                 if _applies(policy, n, sender, receiver, name, i, args) is not False]
         if where:
             out.append((n, where))
     return out
@@ -848,7 +972,7 @@ def applying_prohibitions(policy: dict, inp: Any) -> list[dict]:
         if not governs(policy, c, sender, receiver, name):
             continue
         for n, where in _grounds(policy, c, _running(c, instances),
-                                 sender, receiver, name):
+                                 sender, receiver, name, _input_args(inp)):
             out.append({"contract": c["id"], "norm": n,
                         "instances": [i["instance"] for i in where]})
     return out
@@ -863,6 +987,7 @@ def decide(policy: dict, inp: Any) -> dict:
     """
     sender, receiver, name, instances = _check_input(inp)
     regime = _check_regime(policy, inp)
+    args = _input_args(inp)
 
     kind = message_kind(policy, receiver, name)
     tool_server = kind != "ordinary"
@@ -893,7 +1018,7 @@ def decide(policy: dict, inp: Any) -> dict:
             continue
         # 3.2 Prohibitions: unknown is fail-closed, the prohibition applies.
         escalable = True
-        for n, where in _grounds(policy, c, running, sender, receiver, name):
+        for n, where in _grounds(policy, c, running, sender, receiver, name, args):
             out["grounds"].append(n)
             for inst in where:
                 approver = _approver(n, inst)
@@ -914,11 +1039,12 @@ def decide(policy: dict, inp: Any) -> dict:
         for n in c["norms"]:
             if n["kind"] != "permission":
                 continue
-            applied = any(_applies(policy, n, sender, receiver, name, i) is True
+            applied = any(_applies(policy, n, sender, receiver, name, i, args) is True
                           for i in running)
             for inst in running:
                 for entry in inst["derived"]:
-                    if _derived_applies(policy, c, n, entry, sender, receiver, name, inst):
+                    if _derived_applies(policy, c, n, entry, sender, receiver, name, inst,
+                                        args):
                         applied = True
                         out["provenance"].append(list(entry["chain"]))
             if applied:

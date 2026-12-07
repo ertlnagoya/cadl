@@ -1109,6 +1109,12 @@ class Translator:
             msg = parse_expr(name)
         except Exception:
             msg = None
+        if isinstance(msg, FunctionCall) and msg.kwargs:
+            # a message with these arguments may have others as well (F.3),
+            # which the atoms of the model do not express
+            raise NormsCheckError(
+                f"the message event {text!r} has named arguments, which are not "
+                f"translated (F.12); norms-eval evaluates them")
         if isinstance(msg, FunctionCall):
             name = msg.name
             args = tuple(self._arg_value(a) for a in msg.args) if msg.args else None

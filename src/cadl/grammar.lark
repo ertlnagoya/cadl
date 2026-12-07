@@ -50,7 +50,10 @@ QUANTIFIER: /(?:for\s+all|exists)(?![A-Za-z0-9_])/
 
 function_call: IDENTIFIER "(" [arg_list] ")"
 arg_list: arg ("," arg)*
-?arg: comprehension | predicate_expr | STRING
+?arg: comprehension | predicate_expr | STRING | named_arg
+// A named argument, only in the message of a message event (F.3):
+// ingest(dataset = d)
+named_arg: IDENTIFIER "=" (predicate_expr | STRING)
 
 // Aggregate over a range or set: sum(ROBOT[i].goal_count for i in 1..5)
 comprehension: predicate_expr _FOR IDENTIFIER _IN comp_domain

@@ -370,6 +370,11 @@ def _term(term: Any, where: str, exprs: _Exprs) -> dict | None:
         out["sender"] = _pattern(term.sender, ranges, where, exprs)
         out["receiver"] = _pattern(term.receiver, ranges, where, exprs)
         out["name"] = term.msg_name
+        if getattr(term, "msg_kwargs", None):
+            raise NormsTargetUnsupported([
+                f"{where}: the named arguments of the message event {term.text!r} "
+                f"(F.3) are not translated to this target; norms-eval and the "
+                f"python monitor evaluate them"])
         out["args"] = (None if term.msg_args is None
                        else [exprs.convert(a, where) for a in term.msg_args])
     elif term.kind == "predicate":

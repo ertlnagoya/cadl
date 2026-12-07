@@ -97,8 +97,9 @@ def _render(expr: Any, nested: bool) -> str:
     if isinstance(expr, MemberAccess):
         return f"{actor_ref_to_source(expr.obj)}.{expr.member}"
     if isinstance(expr, FunctionCall):
-        args = ", ".join(_render(a, nested=True) for a in expr.args)
-        return f"{expr.name}({args})"
+        args = [_render(a, nested=True) for a in expr.args]
+        args += [f"{k} = {_render(v, nested=True)}" for k, v in (expr.kwargs or {}).items()]
+        return f"{expr.name}({', '.join(args)})"
     if isinstance(expr, BinaryOp):
         prec = _precedence(expr)
         if prec == _PREC_COMPARISON:

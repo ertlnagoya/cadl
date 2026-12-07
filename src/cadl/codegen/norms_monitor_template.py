@@ -21,6 +21,8 @@ def _decode(data: Any) -> Any:
     classes above. The class is looked up in a fixed table."""
     if isinstance(data, list):
         return [_decode(x) for x in data]
+    if isinstance(data, dict) and "##" in data:
+        return {k: _decode(v) for k, v in data["##"]}
     if isinstance(data, dict):
         cls = _NODE_TYPES[data["#"]]
         return cls(**{k: _decode(v) for k, v in data.items() if k != "#"})

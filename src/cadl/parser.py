@@ -42,6 +42,7 @@ from .ast_nodes import (
     FallbackBlock,
     FloatLiteral,
     FunctionCall,
+    NamedArg,
     GovernanceMotivationBlock,
     Identifier,
     IncentiveRule,
@@ -164,7 +165,22 @@ class ExprTransformer(Transformer):
     def function_call(self, items):
         name = str(items[0])
         args = items[1] if len(items) > 1 else []
-        return FunctionCall(name=name, args=list(args) if not isinstance(args, list) else args)
+        args = list(args) if not isinstance(args, list) else args
+        named = [a for a in args if isinstance(a, NamedArg)]
+        if not named:
+            return FunctionCall(name=name, args=args)
+        if any(isinstance(a, NamedArg) for a in args[:len(args) - len(named)]) \
+                or len(named) != len(args):
+            raise ValueError(f"the call {name}(...) mixes named and positional arguments")
+        kwargs: dict = {}
+        for a in named:
+            if a.name in kwargs:
+                raise ValueError(f"the call {name}(...) names the argument {a.name} twice")
+            kwargs[a.name] = a.value
+        return FunctionCall(name=name, args=[], kwargs=kwargs)
+
+    def named_arg(self, items):
+        return NamedArg(name=str(items[0]), value=items[1])
 
     def arg_list(self, items):
         return list(items)

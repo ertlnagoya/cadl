@@ -170,6 +170,9 @@ def _encode(value: Any) -> Any:
         return value
     if isinstance(value, list):
         return [_encode(v) for v in value]
+    if isinstance(value, dict) and all(isinstance(k, str) for k in value):
+        # the named arguments of a call (FunctionCall.kwargs)
+        return {"##": [[k, _encode(v)] for k, v in value.items()]}
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         name = type(value).__name__
         if name not in _NODE_CLASSES:

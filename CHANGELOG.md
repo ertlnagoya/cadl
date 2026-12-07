@@ -6,6 +6,34 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Named arguments in the message of a message event (F.3):
+  `HOLDER[i] -> API : ingest(dataset = d)` matches a message whose
+  `args` is an object with `dataset` equal to the value of `d`; the
+  message may have other arguments. Positional arguments still need a
+  list of the same length. A trace message may give `args` as an object.
+- The boundary compares the arguments of a message (G.4); before, it
+  ignored them. A literal is compared with the argument, a bare name
+  with the binding of the contract instance. A name the instance does
+  not bind, or a policy input without `message.args`, matches unknown
+  and is resolved fail-closed. Other arguments are not compared, as
+  before. agents-decide, agents-run, agent-rego and agent-cedar
+  (`context.args`) do this; the MCP gateway passes the `arguments` of
+  `tools/call` as named arguments. The gateway writes to its trace only
+  the arguments that some norm compares.
+- G-14 warns about an argument that the boundary does not compare, and
+  about a name in the arguments that no party binds.
+
+### Changed
+
+- A permission or prohibition of an enforced contract whose message has
+  literal or name arguments now matches only messages with those
+  arguments. Before, G-14 warned that the arguments were not considered.
+- The norms monitors of the `opa` and `solidity` targets leave out a
+  contract with named arguments, with the reason; `norms-check` refuses
+  it. The python monitor and `norms-eval` evaluate named arguments.
+
 ## [0.3.54] — 2026-12-04
 
 ### Fixed

@@ -937,8 +937,9 @@ class _TraceReader:
                 raise TraceError(f"{where}: 'name' of a message must be a message name "
                                  f"(an identifier), got {m['name']!r}")
             args = m.get("args", [])
-            if not isinstance(args, list):
-                raise TraceError(f"{where}: 'args' of a message must be a list")
+            if not isinstance(args, (list, dict)):
+                raise TraceError(f"{where}: 'args' of a message must be a list (positional "
+                                 f"arguments) or an object (named arguments)")
             msgs.append({"from": _canon_actor(m["from"]), "to": _canon_actor(m["to"]),
                          "name": m["name"].strip(), "args": _exact(args)})
         if "state" in rec and not isinstance(rec["state"], str):
@@ -1114,6 +1115,9 @@ class _Evaluator:
                     or _Evaluator.unsupported(expr.predicate, temporal,
                                               {**bound, expr.variable: expr.domain.name},
                                               actors))
+        if isinstance(expr, FunctionCall) and expr.kwargs:
+            return (f"named arguments ({', '.join(expr.kwargs)} = ...) are written only in "
+                    f"the message of a message event (F.3)")
         if isinstance(expr, FunctionCall):
             if expr.name == "__in__":
                 for a in expr.args:
@@ -1742,6 +1746,8 @@ class _Term:
             self.receiver = _parse_actor(m.group(2).strip())
             self.msg_name = m.group(3).strip()
             self.msg_args: list | None = None
+            # named arguments (F.3): {name: expression}, or None
+            self.msg_kwargs: dict | None = None
             try:
                 msg = _parse_expr(self.msg_name)
             except Exception:
@@ -1749,7 +1755,8 @@ class _Term:
             if isinstance(msg, FunctionCall):
                 self.msg_name = msg.name
                 self.msg_args = msg.args or None
-                for a in msg.args:
+                self.msg_kwargs = msg.kwargs or None
+                for a in list(msg.args) + list((msg.kwargs or {}).values()):
                     self.error = self.error or ev.unsupported(a, False, None, ev.actors)
             elif not (isinstance(msg, ActorRef) and msg.index is None):
                 # not a name or a call (E.3): it would never occur (N-16)
@@ -1808,9 +1815,20 @@ class _Term:
                 continue
             if self.msg_args is not None:
                 want = [self.ev.value(a, k, k) for a in self.msg_args]
-                if len(want) != len(msg["args"]) or any(
+                if not isinstance(msg["args"], list) or len(want) != len(msg["args"]) or any(
                     isinstance(w, _Marker) or not _Evaluator._equal(w, a)
                     for w, a in zip(want, msg["args"])
+                ):
+                    continue
+            if self.msg_kwargs is not None:
+                # named arguments: the message has each of them with an equal
+                # value; it may have others (F.3)
+                got = msg["args"]
+                if not isinstance(got, dict) or any(
+                    name not in got or isinstance(w, _Marker)
+                    or not _Evaluator._equal(w, got[name])
+                    for name, w in ((n, self.ev.value(e, k, k))
+                                    for n, e in self.msg_kwargs.items())
                 ):
                     continue
             out.append(msg)
