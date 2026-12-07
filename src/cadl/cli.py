@@ -67,6 +67,12 @@ def main(argv: list[str] | None = None) -> int:
                                   "take, by its estimate (default 16777216, the limit of one "
                                   "transaction of EIP-7825 from the Osaka fork; 0: no limit, for "
                                   "a network without it)")
+    codegen_cmd.add_argument("--shared-model", dest="shared_model", action="store_true",
+                             help="solidity: the model of a norms monitor is written once, in "
+                                  "data contracts, and each contract instance is a clone made by "
+                                  "CadlNormsMonitorFactory.create(reporter), which keeps only its "
+                                  "state (contracts without regimes and versions; the others get "
+                                  "the monitor per instance)")
 
     # agents-decide command
     decide_cmd = subparsers.add_parser(
@@ -1046,7 +1052,8 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
         versions.append(vs)
     try:
         gas_limit = args.creation_gas_limit or None
-        listed = norms_monitors(sos, target, versions, args.split_norms, gas_limit)
+        listed = norms_monitors(sos, target, versions, args.split_norms, gas_limit,
+                                args.shared_model)
         monitors = {m["contract"]: m for m in listed}
     except Exception as e:
         print(f"Code generation error: {e}", file=sys.stderr)
@@ -1082,7 +1089,7 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
                   f"monitored by {m['file']} ({reason}): {text}", file=sys.stderr)
     try:
         generate(sos, output_dir, target=target, versions=versions, split=args.split_norms,
-                 creation_gas_limit=gas_limit)
+                 creation_gas_limit=gas_limit, shared=args.shared_model)
     except Exception as e:
         print(f"Code generation error: {e}", file=sys.stderr)
         return 1
@@ -1109,9 +1116,15 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
         else:
             print(f"  Norms monitor: {m['file']} ({len(c.norms)} norm(s), "
                   f"{len(c.counts_as)} counts-as rule(s))")
-        if target == "solidity":
+        if target == "solidity" and m.get("shared"):
+            from .codegen.solidity.norms_monitor_shared import shared_report
+            print(f"    {shared_report(m['text'])}")
+        elif target == "solidity":
             from .codegen.solidity.norms_monitor_sol import size_report
             print(f"    {size_report(m['text'])}")
+            if args.shared_model:
+                print("    (per instance: the shared model covers contracts without regimes "
+                      "and versions)")
     if any("part" in m for m in listed):
         print("  A contract split into parts: give every part the same observations "
               "(the lifecycle state included); each part decides its own norms")
