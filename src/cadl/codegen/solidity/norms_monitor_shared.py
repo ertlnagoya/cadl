@@ -13,7 +13,8 @@ two forms monitor the same model. The base contract of the shared form is
 the base of the per-instance form with the edits of `_SHARED_EDITS`.
 
 The monitor of a contract without versions, with or without regimes
-(the regimes are in the model, see `shared_regimes`).
+(the regimes are in the model, see `shared_regimes`); with versions, see
+norms_monitor_shared_versions.
 """
 
 from __future__ import annotations
@@ -38,7 +39,12 @@ K_NODE_TEXT, K_TERM_HEAD, K_NORM_HEAD = range(13, 16)
 # the regimes: the initial one, their names and whether each has the
 # contract out of force (empty without regimes)
 K_REGIMES = 16
-KINDS = 17
+# the versions of a run (empty without versions): their names, transitional
+# rules, bounds and in_states (one record), and per definition of a norm the
+# slot of its temporal content, its on_amendment and the numbers of its id,
+# its transform target and its reparation (VDef, one size)
+K_VERSIONS, K_VDEF = 17, 18
+KINDS = 19
 
 W_NESTED = 5
 
@@ -67,6 +73,9 @@ NODE_TEXT = ("tuple", ["string", "string", "string", ("array", "uint"), "string"
 TERM_HEAD = ("tuple", ["uint", "uint"])
 NORM_HEAD = ("tuple", ["uint", "uint", "int", "int", "int", "bool", "bool", "int"])
 HEADER = ("tuple", ["string", "uint", "uint", "uint", "uint", "bool", "bool", "string", "uint"])
+VDEF = ("tuple", ["uint", "uint", "uint", "uint", "uint"])
+VERSIONS = ("tuple", [("array", "string"), ("array", "uint"), ("array", "uint"), ("array", "uint"),
+                      ("array", "uint"), ("array", "uint"), ("array", ("array", "string"))])
 
 
 def _dynamic(t) -> bool:
@@ -195,7 +204,7 @@ def model_of(text: str) -> dict:
     md = {"contractId": b"", "actors": {}, "hasLifecycle": False, "lcInitial": b"",
           "states": [], "terminal": [], "nodes": [], "tnames": [], "terms": [], "norms": [],
           "temporal": {}, "multi": {}, "general": {}, "rules": [], "assume": [],
-          "guarantee": [], "hasGeneral": False, "regimes": None}
+          "guarantee": [], "hasGeneral": False, "regimes": None, "versions": None, "vdef": []}
     tm = d = None
     for raw in ctor.splitlines():
         line = raw.strip()
@@ -238,6 +247,8 @@ def model_of(text: str) -> dict:
             # hasTransition transition activate suspend resume discharge tmode
             d = [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], False, _empty_pat(), b"",
                  False, b"", -1, False, b"", False, b"", [], [], [], [], 0]
+            # the slot of its temporal content, on_amendment and its target (versions)
+            md["vdef"].append([len(md["norms"]), 0, b""])
             md["norms"].append(d)
         elif (a := _call(line, "_temporal")) is not None:
             d[22] = 1
@@ -281,6 +292,28 @@ def model_of(text: str) -> dict:
         elif (a := _call(line, "_regime")) is not None:
             md["regimes"][1].append(_value(a[0]))
             md["regimes"][2].append(_value(a[1]))
+        elif (a := _call(line, "_version")) is not None:
+            if len(a) != 2:
+                raise NormsTargetUnsupported([
+                    "the shared model covers versions without regimes; the monitor of versions "
+                    "with regimes is per instance"])
+            vs = md["versions"] = md["versions"] or {"names": [], "rules": [], "bounds": [], "states": []}
+            vs["names"].append(_value(a[0]))
+            vs["rules"].append(_value(a[1]))
+            vs["states"].append([])
+            vs["bounds"].append([len(md["norms"]), len(md["assume"]), len(md["guarantee"]),
+                                 len(md["rules"])])
+        elif (a := _call(line, "_versionState")) is not None:
+            md["versions"]["states"][-1].append(_value(a[0]))
+        elif _call(line, "_versionsEnd") is not None:
+            md["versions"]["bounds"].append([len(md["norms"]), len(md["assume"]),
+                                             len(md["guarantee"]), len(md["rules"])])
+        elif (a := _call(line, "_shareContent")) is not None:
+            j = _value(a[0])
+            md["vdef"][-1][0] = md["vdef"][j][0]
+            d[22] = md["norms"][j][22]
+        elif (a := _call(line, "_onAmendment")) is not None:
+            md["vdef"][-1][1:] = [_value(a[0]), _value(a[1])]
         elif (a := _call(line, "_assume")) is not None:
             md["assume"].append([_value(x) for x in a])
         elif (a := _call(line, "_guarantee")) is not None:
@@ -288,7 +321,7 @@ def model_of(text: str) -> dict:
         else:
             raise NormsTargetUnsupported([
                 f"the shared model does not read the statement {line!r} of the constructor "
-                f"(cadl 0.3.55 covers the monitor without versions)"])
+                f"(cadl 0.3.55 covers versions without regimes)"])
     return md
 
 
@@ -311,8 +344,11 @@ def records(md: dict) -> list[list[bytes]]:
     out[K_NORM] = [abi_encode([NORM], [x]) for x in md["norms"]]
     out[K_RULE] = [abi_encode([RULE], [x]) for x in md["rules"]]
     # the monitor does not read the text of an item
-    out[K_ASSUME] = [abi_encode([ITEM], [[b""] + x[1:]]) for x in md["assume"]]
-    out[K_GUARANTEE] = [abi_encode([ITEM], [[b""] + x[1:]]) for x in md["guarantee"]]
+    # the monitor does not read the text of an item, but across versions (an
+    # item continues an open one with the same text)
+    vs = md["versions"]
+    out[K_ASSUME] = [abi_encode([ITEM], [(x[:1] if vs else [b""]) + x[1:]]) for x in md["assume"]]
+    out[K_GUARANTEE] = [abi_encode([ITEM], [(x[:1] if vs else [b""]) + x[1:]]) for x in md["guarantee"]]
     out[K_ACTORS] = [abi_encode([("array", "string"), ("array", ACTOR)],
                                 [names, [md["actors"][x] for x in names]])]
     out[K_LIFECYCLE] = [abi_encode([("array", "string"), ("array", "string")],
@@ -326,6 +362,17 @@ def records(md: dict) -> list[list[bytes]]:
                       if i in md["general"] else b"" for i in range(n)]
     if md["regimes"] is not None:
         out[K_REGIMES] = [abi_encode(["string", ("array", "string"), ("array", "bool")], md["regimes"])]
+    if vs is not None:
+        b = vs["bounds"]
+        out[K_VERSIONS] = [abi_encode([VERSIONS], [[vs["names"], vs["rules"]]
+                                                   + [[x[k] for x in b] for k in range(4)]
+                                                   + [vs["states"]]])]
+        # the ids by number (they are only compared with each other); 0: none
+        ids = sorted({x[0] for x in md["norms"]})
+        num = {x: i + 1 for i, x in enumerate(ids)}
+        out[K_VDEF] = [abi_encode([VDEF], [[slot, how, num[d[0]], num.get(target, 0) if how == 2 else 0,
+                                            num.get(d[15], 0) if d[14] else 0]])
+                       for d, (slot, how, target) in zip(md["norms"], md["vdef"])]
     return out
 
 
@@ -357,7 +404,8 @@ def blob(recs: list[list[bytes]]) -> bytes:
 # The kinds whose records have one size: read at base + size * i, with the
 # base a constant of the generated file (MB_<kind>).
 FIXED = {K_NODE: ("MB_NODE", 256), K_TEMPORAL: ("MB_TEMPORAL", 192),
-         K_TERM_HEAD: ("MB_TERM_HEAD", 64), K_NORM_HEAD: ("MB_NORM_HEAD", 256)}
+         K_TERM_HEAD: ("MB_TERM_HEAD", 64), K_NORM_HEAD: ("MB_NORM_HEAD", 256),
+         K_VDEF: ("MB_VDEF", 160)}
 
 
 def fixed_bases(recs: list[list[bytes]]) -> dict:
@@ -383,14 +431,15 @@ def chunks(data: bytes) -> list[bytes]:
 _READ = r'''
 // --- the shared model (cadl 0.3.55; docs/design/solidity-shared-model.md).
 // The model is the code of the data contracts data.model, after their first
-// byte (STOP), cut into chunks of MCHUNK bytes: a table of 17 offsets (4
+// byte (STOP), cut into chunks of MCHUNK bytes: a table of 19 offsets (4
 // bytes each), one per kind of record, to the table of the kind (its count,
 // then the offsets of its records), then the records, each the ABI encoding
 // of one struct. Kinds: 0 header, 1 node (NodeHead), 2 term, 3 norm, 4 rule,
 // 5 assume, 6 guarantee, 7 actors, 8 lifecycle, 9 temporal names, 10
 // temporal, 11 multi, 12 general, 13 the texts of a node, 14 the kind and
 // root of a term, 15 the fixed fields of a norm (NormHead): the parts that
-// an observation reads most, decoded alone; 16 the regimes (A.7.1).
+// an observation reads most, decoded alone; 16 the regimes (A.7.1); 17 the
+// versions of a run and 18 their definitions of the norms (VDef; K.11).
 uint256 constant MCHUNK = 24000;
 
 struct MHeader {
@@ -1420,13 +1469,15 @@ def generate_shared(sos: SoSDefinition, contract: ContractDef, name: str | None 
 
 
 # Upper estimates of the runtime code of the implementation (bytes), without
-# and with regimes: measured with solc 0.8.24 and 0.8.37, 1 and 200 runs
+# and with regimes, and with versions (norms_monitor_shared_versions; the
+# amendments in CadlNormsVersions): measured with solc 0.8.24 and 0.8.37, 1 and 200 runs
 # (with record and the copies of the operators in the libraries), plus
 # about 0.5 %; and per line of `croot` (the compiled roots of 32 node ids,
 # up to the last one), which the implementation reads (evalTruth) and
 # which grows with the model.
 SHARED_RUNTIME = 19250
 SHARED_REGIMES_RUNTIME = 22800
+SHARED_VERSIONS_RUNTIME = 20700
 CROOT_LINE = 88
 
 
@@ -1434,7 +1485,8 @@ def shared_runtime(text: str) -> int:
     """The estimate of the runtime code of the implementation of `text`."""
     i = text.find("\nfunction croot(uint256 id)")
     lines = text[i:text.index("\n}\n", i)].count("if (id < ") if i >= 0 else 0
-    base = SHARED_REGIMES_RUNTIME if "function setRegime(" in text else SHARED_RUNTIME
+    base = (SHARED_REGIMES_RUNTIME if "function setRegime(" in text
+            else SHARED_VERSIONS_RUNTIME if "function setVersion(" in text else SHARED_RUNTIME)
     return base + CROOT_LINE * lines
 
 
@@ -1448,4 +1500,4 @@ def shared_report(text: str) -> str:
             f"contents and terms in {len(re.findall(r'^library CadlNormsCompiled', text, re.M))} + "
             f"{len(re.findall(r'^library CadlNormsTerms', text, re.M))} libraries; a clone per "
             f"instance: CadlNormsMonitorFactory.create(reporter"
-            f"{', orchestrator' if 'function setRegime(' in text else ''})")
+            f"{', orchestrator' if 'function setRegime(' in text or 'function setVersion(' in text else ''})")

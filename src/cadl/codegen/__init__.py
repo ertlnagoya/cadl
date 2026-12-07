@@ -109,12 +109,12 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
     `creation_gas_limit` (Solidity): the gas that the creation of a monitor
     may take, by its estimate; the default is the limit of one transaction
     of EIP-7825 (2**24), None checks no gas.
-    `shared` (Solidity, from cadl 0.3.55): the monitor of a contract without
-    versions has a shared model (data contracts, an
-    implementation and CadlNormsMonitorFactory, whose clones are the
-    monitors of the instances; docs/design/solidity-shared-model.md); its
-    entry has ``"shared": True``. Other contracts get the monitor per
-    instance. A shared model is not split by `split` "auto": its creation
+    `shared` (Solidity, from cadl 0.3.55): the monitor of a contract has a
+    shared model (data contracts, an implementation and
+    CadlNormsMonitorFactory, whose clones are the monitors of the
+    instances; docs/design/solidity-shared-model.md), also with versions
+    unless a version has regimes; its entry has ``"shared": True``. Other
+    contracts get the monitor per instance. A shared model is not split by `split` "auto": its creation
     does not grow with the model."""
     from ..norms import norms_declared
     from .norms_ir import NormsTargetUnsupported, check_versions, unsupported_items
@@ -147,6 +147,9 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
             from .solidity.norms_monitor_sol import generate_norms_monitor_sol_versions
 
             def gen(sos, contract):
+                if shared and _shareable(sos, contract, versions):
+                    from .solidity.norms_monitor_shared_versions import generate_shared_versions
+                    return generate_shared_versions(sos, contract, versions)
                 return generate_norms_monitor_sol_versions(sos, contract, versions, None,
                                                            creation_gas_limit)
 
@@ -185,8 +188,13 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
 
 def _shareable(sos: SoSDefinition, contract, versions: list) -> bool:
     """Whether the shared model covers the monitor of the contract (cadl
-    0.3.55: one without versions; with or without regimes)."""
-    return not versions
+    0.3.55: one without versions, with or without regimes, and one with
+    versions none of which has regimes)."""
+    if not versions:
+        return True
+    from .solidity.norms_monitor_sol import versions_chain
+    chain, _ = versions_chain([sos, *versions], contract.id)
+    return all(info.regimes is None for info in chain.infos)
 
 
 def _solidity_parts(sos: SoSDefinition, contract, versions: list, split: str,
@@ -216,6 +224,9 @@ def _solidity_parts(sos: SoSDefinition, contract, versions: list, split: str,
                     solidity_ir(psos, part))
         pvers = [v if c is None else sos_with(v, part_of(c, ids, first))
                  for v, c in zip(versions, others)]
+        if shared and _shareable(psos, part, pvers):
+            from .solidity.norms_monitor_shared_versions import generate_shared_versions
+            return generate_shared_versions(psos, part, pvers, name), solidity_ir(psos, part)
         return (generate_norms_monitor_sol_versions(psos, part, pvers, name, creation_gas_limit),
                 solidity_ir(psos, part))
 

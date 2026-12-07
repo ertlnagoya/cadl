@@ -19,7 +19,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   state of its instance. The clone has the operations, events and
   verdicts of the per-instance monitor (the tests run the same traces and
   every norm group as a part against `cadl norms-eval`). The per-instance
-  form stays the default, and stays for contracts with versions. `norms_monitors(..., shared=True)`, `generate(..., shared=True)`.
+  form stays the default. `norms_monitors(..., shared=True)`, `generate(..., shared=True)`.
 - The shared form (`--shared-model`) compiles the contents and the terms
   that the interpreter does not need: every node that only reads values
   (literals, names, quantities, the request, NOT, AND, OR, comparisons,
@@ -46,8 +46,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   the regimes are in the model (kind 16), `CadlNormsMonitorFactory.create(
   reporter, orchestrator)` makes the clone, and the clone follows the
   regime as the monitor per instance does (the clock stops while the
-  contract is not in force; only the orchestrator calls `setRegime`). The
-  contracts with versions still get the monitor per instance. To make room
+  contract is not in force; only the orchestrator calls `setRegime`). To make room
   below EIP-170, the shared form records an observation in
   `CadlNormsItems` and copies the operators of a norm in `CadlNormsMulti`:
   with the reading of a norm id below, the implementation is at most
@@ -65,6 +64,24 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   the shared form with that of the per-instance form on the same calls,
   with and without regimes. The IW3IP disclosure request costs 3.0M gas
   (observations 2.42M), 3.3M before.
+- The shared form (`--shared-model`) covers the versions of a run (K.11;
+  `cadl codegen -t solidity --shared-model --version OTHER ...`): the
+  definitions of every version are in the model, with the versions
+  (names, transitional rules, bounds, in_states; kind 17) and, per
+  definition of a norm, the slot of its temporal content, its
+  on_amendment and the numbers of its id, transform target and reparation
+  (kind 18). An instance keeps its own norms, each following the first
+  definition of its version plus its index, or one written apart after
+  an amendment, and its own items with their definitions; the amendments
+  (F.6) are those of the per-instance monitor, in `CadlNormsVersions`.
+  `create(reporter, orchestrator)` makes the clone and only the
+  orchestrator calls `setVersion`. The tests run the random runs of
+  versions of the per-instance form against the reference and compare the
+  chains of commitments of the two forms. The implementation is at most
+  20.7 KB (plus the compiled roots). On the two versions of
+  `examples/amendment_norms_v1.cadl` an instance with five observations,
+  one of them an amendment, costs 2.7M gas (the clone 0.22M) instead of
+  11.3M (the deployment 8.1M). Versions with regimes stay per instance.
 - Solidity norms monitor: `cadl codegen -t solidity` estimates the gas of
   the creation of each monitor and refuses one above the gas limit of one
   transaction of EIP-7825 (2^24, from the Osaka fork), as it refuses one
