@@ -14,14 +14,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   `if`, `then` and `else` are reserved words (A.11). Its value is that of
   the branch `C` selects, and it has none while `C` has none (F.5).
   `cadl check` refuses a temporal operator inside it and branches that
-  are literals of different types (N-16). `cadl norms-eval`, the Python
-  and OPA norms monitors, the Python target, the Solidity target's
-  contract code, and the SMT checks of `cadl verify` (`If`) evaluate it.
-  The Solidity norms monitor leaves out a contract that uses it, the
-  contract policy of the OPA target leaves such a predicate out as it
-  does a quantifier, and `cadl norms-check` reports such a norm as not
-  translated, each with the reason. The predicate evaluator of the
-  unity-csharp target does not read it (as it does not read arithmetic).
+  are literals of different types (N-16). `cadl norms-eval`, the norms
+  monitors of the Python, OPA and Solidity targets, the Python target,
+  the Solidity target's contract code, the predicate evaluator of the
+  unity-csharp target, and the SMT checks of `cadl verify` (`If`)
+  evaluate it. `cadl norms-check` translates it: the condition and both
+  branches are read like the other parts of a predicate. The contract
+  policy of the OPA target leaves such a predicate out as it does a
+  quantifier, with the reason.
 
 ## [0.3.54] — 2026-12-04
 

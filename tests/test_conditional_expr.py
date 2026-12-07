@@ -190,13 +190,39 @@ def test_python_monitor_agrees_with_norms_eval(tmp_path):
             [(n["state"], n["reason"]) for n in want["norms"]]
 
 
-def test_solidity_monitor_leaves_out_the_contract():
-    (entry,) = norms_monitors(make_sos(SCORE), "solidity")
-    assert entry["text"] is None
-    assert any("conditional expression" in r for r in entry["reasons"])
+def test_solidity_monitor_agrees_with_norms_eval(tmp_path):
+    if S.solc_binary() is None or S.evm_python() is None:
+        pytest.skip("no solc or no EVM (CADL_EVM_PYTHON)")
+    from cadl.codegen.solidity.norms_monitor_sol import generate_norms_monitor_sol, monitor_name
+    sos = make_sos(SCORE)
+    c = sos.contracts[0]
+    traces = [t for t in _traces(random.Random(13), 16) if S.scalar_values(t)]
+    refs = [S.reference(sos, lines) for lines in traces]
+    compiled = S.compile_solidity(generate_norms_monitor_sol(sos, c), monitor_name(c.id),
+                                  tmp_path)
+    runs = [S.sol_run(lines, r.get("quantities", [])) for lines, r in zip(traces, refs)]
+    raw = S.run_evm(compiled, f"Monitor.sol:{monitor_name(c.id)}", runs, tmp_path)
+    got = S.sol_results(raw, runs, [n.id for n in c.norms])
+    assert S.compare(refs, got) == []
+    assert any(evaluate(sos, parse_trace(t), "TIER")["violations"] for t in traces)
 
 
-def test_norms_check_does_not_translate_it():
-    model = build_model(make_sos(SCORE), "TIER", bindings=["i=1"])
+@pytest.mark.parametrize("content", [
+    SCORE,
+    "if GOV.tier == 2 then CLAIM[i].vlm < 40 else CLAIM[i].vlm < 80",
+    "(if CLAIM[i].signed then CLAIM[i].vlm else 0) > 30",
+    '(if CLAIM[i].signed then "a" else "b") == GOV.mode',
+    "(if CLAIM[i].signed then CLAIM[i].vlm else GOV.tier) < CLAIM[i].c2pa",
+])
+def test_norms_check_translates_it(content):
+    from cadl.norms_check import PrismModel, compare_path, evaluate_path, random_paths
+    model = build_model(make_sos(content), "TIER", bindings=["i=1"])
     (n,) = model.tr.norms
-    assert n.status == "untranslated" and "conditional expression" in n.reason
+    assert n.status == "model", n.reason
+    pm = PrismModel(model.prism_text(), {"early_end": True})
+    seen = set()
+    for p in (random_paths(model.tr, 60, seed=3, p_message=0.5)
+              + random_paths(model.tr, 30, seed=4, full_length=True)):
+        assert not compare_path(model, pm, p), p
+        seen.update(x["state"] for x in evaluate_path(model.tr, p)["norms"])
+    assert {"violated", "fulfilled"} <= seen

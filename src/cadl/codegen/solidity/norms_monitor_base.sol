@@ -61,6 +61,8 @@ uint8 constant OP_UNTIL = 12;
 // an operator of a content decided per observation (General): its value
 // is read from EvalData.gw
 uint8 constant OP_GVAL = 13;
+// if a then b else items[0]
+uint8 constant OP_ITE = 14;
 // the index of an actor reference
 uint8 constant I_NONE = 0;
 uint8 constant I_LIT = 1;
@@ -492,6 +494,12 @@ library CadlNormsEval {
         if (op == OP_BIN) return CadlNormsValues.binop(nd.bop, ev(data, nd.a, p, n), ev(data, nd.b, p, n));
         if (op == OP_IN) return inList(data, nd, p, n);
         if (op == OP_GVAL) return codeVal(gget(data, data.gtag[id], p));
+        if (op == OP_ITE) {
+            // no value while the condition has none (F.5)
+            Val memory c = truth(ev(data, nd.a, p, n));
+            if (c.k != K_B) return c;
+            return ev(data, c.n == 1 ? nd.b : nd.items[0], p, n);
+        }
         if (op == OP_WITHIN || op == OP_THROUGHOUT) return temporal(data, id, nd, p, n);
         return untilOp(data, id, nd, p, n);
     }

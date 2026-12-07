@@ -206,6 +206,34 @@ class M { static void Main() {
         # evaluator does not support: the expression is false, as before.
         assert out == ["True", "True", "True", "True", "False", "False", "False"]
 
+    def test_predicate_evaluator_reads_conditionals(self, out_dir, tmp_path):
+        import shutil
+        import subprocess
+        if not (shutil.which("mcs") and shutil.which("mono")):
+            pytest.skip("Mono (mcs, mono) is not installed")
+        main = tmp_path / "Main.cs"
+        main.write_text("""
+using System; using System.Collections.Generic; using CADL.SosDsl;
+class M { static void Main() {
+  var w = new Dictionary<string, object>{{"s", true}, {"t", false}, {"v", 30L},
+                                         {"iffy", 1L}};
+  foreach (var e in new[]{"if s then v > 20 else v > 40",
+                          "if t then v > 20 else v > 40",
+                          "(if s then 1 else 0) == 1",
+                          "if t then false else if s then v == 30 else false",
+                          "if (if s then t else s) then true else false",
+                          "iffy == 1 AND (if s then true else false)",
+                          "if s then true"})
+    Console.WriteLine(PredicateEvaluator.Evaluate(e, w));
+}}
+""")
+        exe = tmp_path / "m.exe"
+        subprocess.run(["mcs", "-nologo", f"-out:{exe}", str(main),
+                        str(out_dir / "Runtime" / "PredicateEvaluator.cs")], check=True)
+        out = subprocess.run(["mono", str(exe)], check=True, capture_output=True,
+                             text=True).stdout.split()
+        assert out == ["True", "False", "True", "True", "False", "True", "False"]
+
 
 # ---------------------------------------------------------------------------
 # generate() top-level dispatch
