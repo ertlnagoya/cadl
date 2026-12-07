@@ -208,6 +208,8 @@ def _children(node: dict) -> list[int]:
         return [node["l"], *node["items"]]
     if op == "until":
         return [node["p"], node["q"]]
+    if op == "ite":
+        return [node["c"], node["t"], node["e"]]
     return []
 
 
@@ -230,6 +232,8 @@ def _problem(nodes: list[dict], root: int, content: bool = False) -> str | None:
     operator inside another one is checked by `_nesting`."""
     for k in _subtree(nodes, root):
         nd = nodes[k]
+        if nd["op"] == "ite":
+            return "a conditional expression (if ... then ... else ...)"
         if nd["op"] == "bin" and nd["o"] not in _BOPS:
             return (f"the operator {nd['o']} (the Solidity monitor uses fixed-point numbers "
                     f"and supports + and - only)")

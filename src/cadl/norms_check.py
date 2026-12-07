@@ -1235,7 +1235,10 @@ class Translator:
         compared with each quantity in info["consts"] and the quantities
         that arithmetic or another quantity is compared with in
         info["domain"]."""
-        from .ast_nodes import Comprehension, QuantifiedExpr
+        from .ast_nodes import Comprehension, Conditional, QuantifiedExpr
+        if isinstance(e, Conditional):
+            raise _Refuse("a conditional expression (if ... then ... else ...) is not "
+                          "translated")
         if isinstance(e, BoolLiteral):
             return self._lit(e.value)
         if isinstance(e, FloatLiteral):

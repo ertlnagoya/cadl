@@ -26,6 +26,7 @@ from .ast_nodes import (
     BinaryOp,
     BoolLiteral,
     Comprehension,
+    Conditional,
     ContractDef,
     DurationLiteral,
     Expression,
@@ -168,6 +169,9 @@ def _expr_key(expr: Any) -> str:
         return f"({_expr_key(expr.left)} {expr.op} {_expr_key(expr.right)})"
     if isinstance(expr, UnaryOp):
         return f"({expr.op} {_expr_key(expr.operand)})"
+    if isinstance(expr, Conditional):
+        return (f"(if {_expr_key(expr.cond)} then {_expr_key(expr.then)} "
+                f"else {_expr_key(expr.else_)})")
     if isinstance(expr, Comprehension):
         if isinstance(expr.domain, RangeExpr):
             domain = f"{expr.domain.start}..{expr.domain.end}"
@@ -195,6 +199,8 @@ def _is_boolean_expr(expr: Any) -> bool:
         return expr.op == "NOT"
     if isinstance(expr, BinaryOp):
         return expr.op not in _ARITH_OPS
+    if isinstance(expr, Conditional):
+        return _is_boolean_expr(expr.then) or _is_boolean_expr(expr.else_)
     return False
 
 
@@ -218,8 +224,22 @@ def _as_num(val: Any) -> Any:
     return val
 
 
+def _is_numeric_expr(expr: Any) -> bool:
+    """True if the expression is a number by its own shape."""
+    if isinstance(expr, (IntLiteral, FloatLiteral, DurationLiteral)):
+        return True
+    if isinstance(expr, BinaryOp):
+        return expr.op in _ARITH_OPS
+    if isinstance(expr, Conditional):
+        return _is_numeric_expr(expr.then) or _is_numeric_expr(expr.else_)
+    return False
+
+
 def _to_z3_bool(expr: Any, ctx: Z3Context) -> Any:
     """Translate an expression used as a truth value."""
+    if isinstance(expr, Conditional):
+        return z3.If(_to_z3_bool(expr.cond, ctx), _to_z3_bool(expr.then, ctx),
+                     _to_z3_bool(expr.else_, ctx))
     if isinstance(expr, _SYMBOLS) or isinstance(expr, StringLiteral):
         # A name or call standing alone is an opaque proposition.
         return ctx.get_bool(_symbol_name(expr))
@@ -228,6 +248,9 @@ def _to_z3_bool(expr: Any, ctx: Z3Context) -> Any:
 
 def _to_z3_num(expr: Any, ctx: Z3Context) -> Any:
     """Translate an expression used as a number."""
+    if isinstance(expr, Conditional):
+        return z3.If(_to_z3_bool(expr.cond, ctx), _to_z3_num(expr.then, ctx),
+                     _to_z3_num(expr.else_, ctx))
     if isinstance(expr, _SYMBOLS):
         # A name or call compared or combined arithmetically is a quantity.
         return ctx.get_real(_symbol_name(expr))
@@ -306,6 +329,13 @@ def expr_to_z3(expr: Expression, ctx: Z3Context) -> Any:
         if expr.op == "NOT":
             return z3.Not(_to_z3_bool(expr.operand, ctx))
         return ctx.get_bool(f"unary_{expr.op}")
+
+    if isinstance(expr, Conditional):
+        # standing alone: a number when a branch is one by its shape, a
+        # truth value otherwise
+        if _is_numeric_expr(expr):
+            return _to_z3_num(expr, ctx)
+        return _to_z3_bool(expr, ctx)
 
     if isinstance(expr, QuantifiedExpr):
         # The body's symbols are opaque and do not mention the bound

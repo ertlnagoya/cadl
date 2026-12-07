@@ -29,6 +29,7 @@ children by their position in the list:
                                         the quantity ``A.member`` / ``A[index].member``
 ``{"op": "req", "path": [...]}``        a field of ``request``
 ``{"op": "not", "x": id}``
+``{"op": "ite", "c": id, "t": id, "e": id}``  ``if c then t else e``
 ``{"op": "and"|"or", "l": id, "r": id}``
 ``{"op": "bin", "o": op, "l": id, "r": id}``
                                         == != < <= > >= + - * /
@@ -62,6 +63,7 @@ from ..ast_nodes import (
     SoSDefinition,
     StringLiteral,
     UnaryOp,
+    Conditional,
 )
 from ..norms import TEMPORAL_OPERATORS
 
@@ -216,6 +218,10 @@ class _Exprs:
             if expr.op != "NOT":
                 raise NormsTargetUnsupported([f"{where}: the operator {expr.op}"])
             return self.add({"op": "not", "x": self.convert(expr.operand, where)})
+        if isinstance(expr, Conditional):
+            return self.add({"op": "ite", "c": self.convert(expr.cond, where),
+                             "t": self.convert(expr.then, where),
+                             "e": self.convert(expr.else_, where)})
         if isinstance(expr, BinaryOp):
             if expr.op in ("AND", "OR"):
                 return self.add({"op": expr.op.lower(), "l": self.convert(expr.left, where),
@@ -338,6 +344,8 @@ def children(node: dict) -> list[int]:
         return [node["l"], *node["items"]]
     if op == "until":
         return [node["p"], node["q"]]
+    if op == "ite":
+        return [node["c"], node["t"], node["e"]]
     return []
 
 

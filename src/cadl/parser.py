@@ -28,6 +28,7 @@ from .ast_nodes import (
     BoolLiteral,
     CodegenSpec,
     Comprehension,
+    Conditional,
     ComputeStep,
     ConditionalStep,
     ContextBlock,
@@ -231,6 +232,9 @@ class ExprTransformer(Transformer):
         domain = items[2]
         pred = items[3]
         return QuantifiedExpr(quantifier=quantifier, variable=var, domain=domain, predicate=pred)
+
+    def conditional(self, items):
+        return Conditional(cond=items[0], then=items[1], else_=items[2])
 
     def start(self, items):
         return items[0]
