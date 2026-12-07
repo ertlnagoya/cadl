@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from cadl.norms_check import NormsCheckError, build_model
+from cadl.norms_check import build_model
 from cadl.norms_eval import evaluate, parse_trace, parse_trace_regimes, regime_bindings
 from cadl.parser import parse, parse_file
 from cadl.type_checker import type_check
@@ -296,9 +296,102 @@ def test_python_monitor_next_deadline(sos, tmp_path):
     assert m.verdicts()["norms"]["review"]["verdict"] == "violated"
 
 
-def test_norms_check_refuses_a_period(sos):
-    with pytest.raises(NormsCheckError, match=r"postpone suspend norms for a period"):
-        build_model(sos, "REVIEW")
+def _choice(tr, *names) -> int:
+    """The environment choice of norms-check with exactly these messages."""
+    want = tuple(sorted(i for i, a in enumerate(tr.atoms) if a.name in names))
+    assert len(want) == len(names)
+    return next(c.index for c in tr.choices if tuple(sorted(c.messages)) == want)
+
+
+@pytest.fixture(scope="module")
+def model():
+    from cadl.norms_check import PrismModel
+    m = build_model(parse_file(REVIEW), "REVIEW")
+    return m, PrismModel(m.prism_text(), {"early_end": True})
+
+
+class TestNormsCheck:
+    """norms-check translates a period: a counter of the steps left per
+    suspended norm (F.12). The step is a divisor of the periods too."""
+
+    def test_step_and_counter(self, model):
+        m, _pm = model
+        assert m.tr.step_ms == 24 * H * 1000          # gcd of 24h and 72h
+        assert "sp_" in m.prism_text() and m.has("sp_0_review")
+        assert m.H >= 2 + 1 + 2 + 3                   # the period is in the horizon
+
+    def _path(self, m, *steps):
+        tr = m.tr
+        out = [(_choice(tr, *names), False) for names in steps]
+        out[-1] = (out[-1][0], True)
+        return out
+
+    def test_violated_after_the_period(self, model):
+        """Day 0 audit, day 1 postpone (72 h), resumed on day 4 with no
+        time left of its 24 h... it has none left after day 1, so the
+        first observation after day 4 violates it."""
+        from cadl.norms_check import compare_path, evaluate_path, run_path
+        m, pm = model
+        p = self._path(m, ["audit_record"], ["postpone"], [], [], [], [])
+        assert compare_path(m, pm, p) == []
+        states = [s["st_0_review"] for s in run_path(pm, p)]
+        assert states == [1, 2, 2, 2, 1, 4]           # active, suspended x3, active, violated
+        review = next(n for n in evaluate_path(m.tr, p)["norms"] if n["id"] == "review")
+        assert review["state"] == "violated"
+
+    def test_review_when_the_period_ends_counts(self, model):
+        from cadl.norms_check import compare_path, run_path
+        m, pm = model
+        p = self._path(m, ["audit_record"], ["postpone"], [], [], ["review"])
+        assert compare_path(m, pm, p) == []
+        assert run_path(pm, p)[-1]["st_0_review"] == 3      # fulfilled
+
+    def test_resume_cancels_the_period(self, model):
+        from cadl.norms_check import compare_path, run_path
+        m, pm = model
+        p = self._path(m, ["audit_record"], ["postpone"], ["resume"], [])
+        assert compare_path(m, pm, p) == []
+        s = run_path(pm, p)
+        assert s[2]["sp_0_review"] == 0 and s[-1]["st_0_review"] == 4
+
+    def test_violable_after_a_postponement(self, model):
+        """Without the period the review could not be violated once
+        postponed; the model now finds every verdict."""
+        from cadl.norms_check import check
+        m, _pm = model
+        rows = {r["id"]: r for r in check(m)["norms"]}
+        assert rows["review"]["violable"] and rows["review"]["fulfillable"]
+
+
+def test_norms_check_with_versions():
+    """Version 2 shortens the period of `hold` and the deadline of
+    `review` and discharges `report`; the model of amendments keeps a
+    running period (carry_over), as norms-eval does."""
+    import yaml
+
+    from cadl.norms_check import PrismModel, compare_path, evaluate_path, random_paths
+    from tests import versions_targets_support as V
+    base = yaml.safe_load((DATA / "norms_check_suspend_for.cadl").read_text(encoding="utf-8"))
+    new = yaml.safe_load((DATA / "norms_check_suspend_for.cadl").read_text(encoding="utf-8"))
+    for n in new["sos"]["contracts"][0]["norms"]:
+        if n["id"] == "hold":
+            n["effects"]["for"] = "1s"
+        elif n["id"] == "review":
+            n["deadline"] = "2s"
+        elif n["id"] == "report":
+            n["on_amendment"] = "discharge"
+    v1, v2 = (parse(V._text(base, 1, None)),
+              parse(V._text(new, 2, {"contract": "C", "rule": "switch"})))
+    assert type_check(v1).ok and type_check(v2).ok
+    m = build_model(v1, "C", versions=[("v2.cadl", v2)])
+    pm = PrismModel(m.prism_text(), {"early_end": True})
+    paths = (random_paths(m.tr, 60, seed=21, p_amend=0.25, p_message=0.3)
+             + random_paths(m.tr, 60, seed=22, p_amend=0.15, p_message=0.15, p_end=0.05))
+    ended = 0
+    for p in paths:
+        assert compare_path(m, pm, p) == [], p
+        ended += "period of the suspension ended" in json.dumps(evaluate_path(m.tr, p))
+    assert ended >= 10
 
 
 # === the monitors of the OPA and Solidity targets with versions =====================

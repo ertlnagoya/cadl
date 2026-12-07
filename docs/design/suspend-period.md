@@ -161,7 +161,6 @@ runs out comes after the resumption (item 2).
 | N-5 | error | `effects.for` is not a positive duration (`for: 0s`, `for: soon`, `for: 1.5` — write `1500ms`). |
 | N-5 | error | `effects.for` without a non-empty `effects.suspend`. |
 | N-5 | error | `effects:` has a key other than `activate`, `suspend`, `resume`, `discharge`, `for` (new: such a key was ignored in silence before; see Compatibility). |
-| — | `norms-check` error | `cadl norms-check` refuses a contract with `effects.for` (see below). |
 
 No new warning code. The warning for an untimed suspension that nothing
 ends (pattern P3) is N-17 of the branch `fix/norms-static-warnings`
@@ -182,7 +181,7 @@ merged, N-17's message may suggest `for:`.
 | norms monitor, OPA (Rego) target | the same semantics; the norm record has one more key, `ru` (the resumption time, or null). A stored state without it is read as null, so the state format stays `cadl-norms-monitor-state/1`. |
 | norms monitor, Solidity target | the same semantics; `NormDef` gets the period and `NormRec` the resumption time. |
 | `cadl agents-run` (G.5 in-force flag of a violated prohibition) | the flag follows a timed suspension too. |
-| `cadl norms-check` (PRISM) | not supported: it refuses the contract with an error that names the power (`effects.for (a suspension with a period) is not translated`). The model has no counter for a running period; adding one is future work (a counter per suspended norm, bounded by `for:` divided by `--step`). |
+| `cadl norms-check` (PRISM) | translated. Each norm that a translated power suspends for a period gets a variable `sp_<norm>`, the steps left of the period (0: none), bounded by the longest such period divided by the step. A timed suspension sets it, an untimed one sets 0; at the start of each observation (before an amendment) a suspended norm with `sp = 1` becomes active and `sp` counts down otherwise; it is 0 whenever the norm is not suspended. The step divides the periods as it divides the deadlines, so the first observation at or after the end of a period is at the end itself, and the default horizon adds each period. The amendment model keeps the counter (carry_over). Checked against norms-eval on random paths (`tests/test_norms_check.py`, `tests/test_suspend_period.py`). Up to the first version of this branch norms-check refused such a contract. |
 | simulators (`cadl sim`) | unchanged: they do not model power effects. |
 
 ## Compatibility

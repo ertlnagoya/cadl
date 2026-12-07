@@ -19,10 +19,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   (also with regimes and versions), `cadl agents-run` and the norms
   monitors of the Python, OPA and Solidity targets, whose
   `next_deadline` / `next_check` include the deadline after the period.
-  `cadl norms-check` refuses a contract with a period, with an error that
-  names the power. The shared model of the Solidity target
-  (`--shared-model`) refuses one too, with the reason; the per-instance
-  monitor has it. Without `for:` nothing changes.
+  `cadl norms-check` translates it: each norm that a power suspends for a
+  period gets a counter of the steps left, the step divides the periods
+  as it divides the deadlines, and the default horizon makes room for
+  them; the model is compared with `cadl norms-eval` on random paths,
+  also through amendments.
+  The shared model of the Solidity target (`--shared-model`) refuses a
+  contract with a period, with the reason; the per-instance monitor has
+  it. Without `for:` nothing changes.
 
 - `cadl codegen -t solidity --shared-model`: the norms monitor of a
   contract without versions is generated as a shared model
