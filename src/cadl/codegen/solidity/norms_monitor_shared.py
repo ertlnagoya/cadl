@@ -12,7 +12,8 @@ that constructor (`_node(...)`, `d = _norm(...)`, ...) into records, so the
 two forms monitor the same model. The base contract of the shared form is
 the base of the per-instance form with the edits of `_SHARED_EDITS`.
 
-First step: the monitor of a contract without regimes and versions.
+The monitor of a contract without versions, with or without regimes
+(the regimes are in the model, see `shared_regimes`).
 """
 
 from __future__ import annotations
@@ -34,7 +35,10 @@ K_ACTORS, K_LIFECYCLE, K_TNAMES, K_TEMPORAL, K_MULTI, K_GENERAL = range(7, 13)
 # of a node (K_NODE holds the rest), the kind and root of a term, the fixed
 # fields of a norm
 K_NODE_TEXT, K_TERM_HEAD, K_NORM_HEAD = range(13, 16)
-KINDS = 16
+# the regimes: the initial one, their names and whether each has the
+# contract out of force (empty without regimes)
+K_REGIMES = 16
+KINDS = 17
 
 W_NESTED = 5
 
@@ -191,7 +195,7 @@ def model_of(text: str) -> dict:
     md = {"contractId": b"", "actors": {}, "hasLifecycle": False, "lcInitial": b"",
           "states": [], "terminal": [], "nodes": [], "tnames": [], "terms": [], "norms": [],
           "temporal": {}, "multi": {}, "general": {}, "rules": [], "assume": [],
-          "guarantee": [], "hasGeneral": False}
+          "guarantee": [], "hasGeneral": False, "regimes": None}
     tm = d = None
     for raw in ctor.splitlines():
         line = raw.strip()
@@ -272,6 +276,11 @@ def model_of(text: str) -> dict:
             inner = a[0]
             assert inner.startswith("Rule(") and inner.endswith(")")
             md["rules"].append([_value(x) for x in _args(inner[5:-1])])
+        elif line.startswith("regime = "):
+            md["regimes"] = [_value(line[len("regime = "):-1]), [], []]
+        elif (a := _call(line, "_regime")) is not None:
+            md["regimes"][1].append(_value(a[0]))
+            md["regimes"][2].append(_value(a[1]))
         elif (a := _call(line, "_assume")) is not None:
             md["assume"].append([_value(x) for x in a])
         elif (a := _call(line, "_guarantee")) is not None:
@@ -279,7 +288,7 @@ def model_of(text: str) -> dict:
         else:
             raise NormsTargetUnsupported([
                 f"the shared model does not read the statement {line!r} of the constructor "
-                f"(cadl 0.3.55 covers the monitor without regimes and versions)"])
+                f"(cadl 0.3.55 covers the monitor without versions)"])
     return md
 
 
@@ -315,6 +324,8 @@ def records(md: dict) -> list[list[bytes]]:
                     if i in md["multi"] else b"" for i in range(n)]
     out[K_GENERAL] = [abi_encode(["uint", ("array", GOP), ("array", "uint")], md["general"][i])
                       if i in md["general"] else b"" for i in range(n)]
+    if md["regimes"] is not None:
+        out[K_REGIMES] = [abi_encode(["string", ("array", "string"), ("array", "bool")], md["regimes"])]
     return out
 
 
@@ -372,14 +383,14 @@ def chunks(data: bytes) -> list[bytes]:
 _READ = r'''
 // --- the shared model (cadl 0.3.55; docs/design/solidity-shared-model.md).
 // The model is the code of the data contracts data.model, after their first
-// byte (STOP), cut into chunks of MCHUNK bytes: a table of 16 offsets (4
+// byte (STOP), cut into chunks of MCHUNK bytes: a table of 17 offsets (4
 // bytes each), one per kind of record, to the table of the kind (its count,
 // then the offsets of its records), then the records, each the ABI encoding
 // of one struct. Kinds: 0 header, 1 node (NodeHead), 2 term, 3 norm, 4 rule,
 // 5 assume, 6 guarantee, 7 actors, 8 lifecycle, 9 temporal names, 10
 // temporal, 11 multi, 12 general, 13 the texts of a node, 14 the kind and
 // root of a term, 15 the fixed fields of a norm (NormHead): the parts that
-// an observation reads most, decoded alone.
+// an observation reads most, decoded alone; 16 the regimes (A.7.1).
 uint256 constant MCHUNK = 24000;
 
 struct MHeader {
@@ -459,6 +470,14 @@ function mterm(EvalData storage data, uint256 i) view returns (Term memory) {
 
 function mnorm(EvalData storage data, uint256 i) view returns (NormDef memory) {
     return abi.decode(mrec(data, 3, i), (NormDef));
+}
+
+/// The id of a norm: the first field of its record, without the decoder of
+/// the whole record.
+struct NormId { string id; }
+
+function mnormId(EvalData storage data, uint256 i) view returns (string memory) {
+    return abi.decode(mrec(data, 3, i), (NormId)).id;
 }
 
 function mtemporal(EvalData storage data, uint256 i) view returns (Temporal memory) {
@@ -754,6 +773,7 @@ def _status(t: str) -> str:
             NormRec memory r;
             if (b >> 8 & 1 == 1) { r.act = m.recs[i].act; r.from = m.recs[i].from; r.before = m.recs[i].before; }
             if (b >> 9 & 1 == 1) { r.activatedAt = m.recs[i].activatedAt; r.since = m.recs[i].since; }
+            if (b >> 10 & 1 == 1) r.before = int96(nbefore(m, i, b));
             h = keccak256(abi.encode(h, b & 7, b >> 3 & 3, true, r.activatedAt, r.act,
                                      b >> 7 & 1 == 1, r.since, r.before, r.from));""")
     t = _one(t, """            NormRec storage r = m.recs[i];
@@ -790,13 +810,17 @@ def _words(t: str) -> str:
 _SET_ST = """/// The bits of norm i in Monitor.sw: its state (bits 0 to 2), verdict (3
 /// and 4), whether it has a `from` (5), hasAt (6), hasSince (7), and
 /// whether its record has words written: act, from and before (8),
-/// activatedAt and since (9). A word not written is zero.
+/// activatedAt and since (9), and whether the end of the instance closed
+/// it while it was active (10). A word not written is zero.
 function nget(Monitor storage m, uint256 i) view returns (uint256) {
     return m.sw[i >> 4] >> ((i & 15) << 4) & 0xffff;
 }
 
-function nbefore(Monitor storage m, uint256 i, uint256 b) view returns (int256) {
-    return b >> 8 & 1 == 1 ? int256(m.recs[i].before) : int256(0);
+function nbefore(Monitor storage m, uint256 i, uint256 b) view returns (int256 x) {
+    x = b >> 8 & 1 == 1 ? int256(m.recs[i].before) : int256(0);
+    // closed by the end: active until the time of the last observation,
+    // at which the instance was settled (not written: a word each)
+    if (b >> 10 & 1 == 1) x += otime(m.data, m.observations - 1) - nsince(m, i, b);
 }
 
 function nsince(Monitor storage m, uint256 i, uint256 b) view returns (int256) {
@@ -807,8 +831,12 @@ function setSt(Monitor storage m, uint256 i, uint8 st, uint256 n, int256 t) {
     NormRec storage r = m.recs[i];
     uint256 b = nget(m, i);
     if (b & 7 == ACTIVE && b >> 7 & 1 == 1) {
-        r.before = int96(nbefore(m, i, b) + (t - nsince(m, i, b)));
-        b |= 1 << 8;
+        if (m.ended) {
+            b |= 1 << 10;      // settle: t is the time of the last observation (see nbefore)
+        } else {
+            r.before = int96(nbefore(m, i, b) + (t - nsince(m, i, b)));
+            b |= 1 << 8;
+        }
     }
     b = b & ~uint256(7) | st;
     if (st == ACTIVE) {
@@ -913,6 +941,313 @@ def _without_periods(t: str) -> str:
                 "            if (HAS_PERIODS) h = keccak256(abi.encode(h, r.hasRu, r.ru));\n", "")
     assert "hasRu" not in t and "hasSuspendFor" not in t and "resumeDue" not in t
     return t
+
+
+# Regimes (Appendix A, A.7.1; F.5, "Contracts not in force") in the shared
+# form: norms_monitor_regimes.sol with the regimes in the model (kind 16)
+# and the state of the regimes in fewer words. The base gets the edits of
+# the per-instance form (M._REGIME_EDITS), observe, finish and nextDeadline
+# become observeCore, finishCore and nextDeadlineCore.
+_REGIMES = r"""    // =========================================================================
+    // Regimes (A.7.1; F.5, "Contracts not in force"), as in
+    // norms_monitor_regimes.sol; the regimes are in the model (kind 16)
+    // =========================================================================
+
+    /// Only this address may call setRegime.
+    address public orchestrator;
+    bool internal regOut;            // the current regime does not have the contract in force
+    bool internal isOut;             // the contract is not in force since outSince
+    bool internal held;              // the last observation was left out
+    bool internal hasTraceT;
+    bool internal hasRegime;         // setRegime was called
+    int96 internal traceT;
+    int96 internal offset;           // time not in force, before outSince
+    int96 internal outSince;
+    string internal regime_;
+
+    modifier onlyOrchestrator() {
+        require(msg.sender == orchestrator, "only the orchestrator");
+        _;
+        _commit();
+    }
+
+    /// The initial regime, the regimes and whether each has the contract out of force.
+    function mregimes() internal view returns (string memory initial, string[] memory names, bool[] memory outs) {
+        return abi.decode(mrec(m.data, 16, 0), (string, string[], bool[]));
+    }
+
+    function initRegimes(address orchestrator_) internal {
+        orchestrator = orchestrator_ == address(0) ? msg.sender : orchestrator_;
+        (string memory initial, string[] memory names, bool[] memory outs) = mregimes();
+        for (uint256 i = 0; i < names.length; i++) {
+            if (keccak256(bytes(names[i])) == keccak256(bytes(initial))) regOut = outs[i];
+        }
+    }
+
+    /// The current regime.
+    function regime() external view returns (string memory) {
+        if (hasRegime) return regime_;
+        (string memory initial, , ) = mregimes();
+        return initial;
+    }
+
+    /// The regime that is current from the next observation on (A.7.1).
+    function setRegime(string calldata r) external onlyOrchestrator {
+        (, string[] memory names, bool[] memory outs) = mregimes();
+        bytes32 h = keccak256(bytes(r));
+        uint256 i = 0;
+        while (i < names.length && keccak256(bytes(names[i])) != h) i++;
+        require(i < names.length, "'regime' must name a regime of the file");
+        regime_ = r;
+        hasRegime = true;
+        regOut = outs[i];
+    }
+
+    /// Whether the current regime has the contract in force.
+    function inForce() public view returns (bool) {
+        return !regOut;
+    }
+
+    /// The time of the last observation (seconds * SCALE); lastT() is the
+    /// clock of the contract at the last observation in force.
+    function lastTraceT() external view returns (int256) { return traceT; }
+
+    function observe(int256 t, ValIn[] calldata values, Msg[] calldata msgs,
+                     bool hasState, string calldata state, bool end) external onlyReporter {
+        require(t >= -MAX_T && t <= MAX_T, "'t' must be a finite number of at most 2**53 in absolute value");
+        require(!hasTraceT || t >= traceT, "time is before the previous observation");
+        traceT = int96(t);
+        hasTraceT = true;
+        int256 c;
+        if (!regOut) {
+            if (isOut) { offset += int96(t - outSince); isOut = false; }
+            c = t - offset;
+        } else {
+            if (!isOut) { outSince = int96(t); isOut = true; }
+            c = outSince - offset;
+        }
+        m.shift = t - c;
+        if (m.ended || !isOut) {
+            held = false;
+            observeCore(c, values, msgs, hasState, state, end);
+            return;
+        }
+        // not in force: the values wait for the next observation in force
+        CadlNormsValues.checkObservation(values, msgs);
+        held = !CadlNormsItems.hold(m, values, hasState, state, end);
+        if (!held) settleOut(c);
+    }
+
+    /// The end of the instance at its last observation; when the contract
+    /// was not in force there, on the stopped clock.
+    function finish() external onlyReporter {
+        if (held && !m.ended) {
+            held = false;
+            int256 c = outSince - offset;
+            m.shift = traceT - c;
+            settleOut(c);
+            return;
+        }
+        finishCore();
+    }
+
+    /// As in the base; none while the contract is not in force.
+    function nextDeadline() external view returns (bool has, int256 due) {
+        if (isOut) return (false, 0);
+        (has, due) = nextDeadlineCore();
+        if (has) due += offset;
+    }
+
+    /// The settlement (F.5, item 6) at an observation at which the
+    /// contract is not in force: nothing else of the observation applies.
+    function settleOut(int256 c) internal {
+        (uint8[] memory ns, uint8[] memory nv, uint8[] memory am, uint8[] memory gm) = marks();
+        uint256 n = m.observations;
+        string memory before = n == 0 && bytes(m.lc).length == 0 ? mheader(m.data).lcInitial : m.lc;
+        opush(m.data, n, c, c + m.shift, before);
+        m.observations = uint64(n + 1);
+        m.lastT = int96(c);
+        m.hasLastT = true;
+        if (n == 0) {
+            for (uint256 i = 0; i < m.nNorms; i++) {
+                NormHead memory d = mhead(m.data, i);
+                if (d.trigger < 0 && !d.target) setSt(m, i, ACTIVE, n, c);
+            }
+        }
+        settle(n, c);
+        finishItems(true);
+        emitChanges(ns, nv, am, gm, c);
+    }
+
+"""
+
+
+# The values of an observation at which the contract is not in force (in
+# CadlNormsItems, beside record): whether the instance ends there.
+_HOLD = """    function hold(Monitor storage m, ValIn[] calldata values, bool hasState, string calldata state, bool end)
+            public returns (bool) {
+        uint256 n = m.observations;
+        string memory after_ = n == 0 && bytes(m.lc).length == 0 ? mheader(m.data).lcInitial : m.lc;
+        if (hasState) after_ = state;
+        if (m.data.hasLifecycle) {
+            require(mlc(m.data, keccak256(bytes(after_)), false), "the state is not a state of the lifecycle");
+        }
+        for (uint256 i = 0; i < values.length; i++) {
+            bytes32 h = keccak256(bytes(CadlNormsValues.canon(values[i].name)));
+            if (n > 0) newKnown(m, h);
+            prune(m, h);
+            hpush(m.data, h, n, values[i]);
+        }
+        if (hasState) m.lc = state;
+        return end || (m.data.hasLifecycle && mlc(m.data, keccak256(bytes(after_)), true));
+    }
+
+"""
+
+
+def shared_regimes(t: str) -> str:
+    """The shared base `t` with the regimes (see _REGIMES)."""
+    from . import norms_monitor_sol as M
+    for old, new in M._REGIME_EDITS:
+        if "obsT" in old:
+            continue          # see _obs: the time of the trace is in the word of the observation
+        if old == "    int256 failedAt;\n}":
+            old, new = "    int256 failedAt;\n", ("    int256 failedAt;\n"
+                                                 "    int256 shift;              // the time of the trace minus the clock\n")
+        elif old == "string memory before = n == 0 ? m.lcInitial : m.lc;":
+            old = "string memory before = n == 0 ? mheader(m.data).lcInitial : m.lc;"
+            new = "string memory before = n == 0 && bytes(m.lc).length == 0 ? mheader(m.data).lcInitial : m.lc;"
+        t = _one(t, old, new)
+    t = _one(t, "opush(m.data, n, t, t, before);", "opush(m.data, n, t, t + m.shift, before);")
+    t = _one(t, "    // =========================================================================\n"
+                "    // The instance (cadl 0.3.55)",
+             _REGIMES + "    // =========================================================================\n"
+                        "    // The instance (cadl 0.3.55)")
+    t = _one(t, "library CadlNormsItems {\n", "library CadlNormsItems {\n" + _HOLD)
+    t = _one(t, "    function initialize(address reporter_, address[] calldata model_) external {\n",
+             "    function initialize(address reporter_, address orchestrator_, address[] calldata model_) external {\n")
+    t = _one(t, "        m.hasGeneral = h.hasGeneral;\n", "        m.hasGeneral = h.hasGeneral;\n        initRegimes(orchestrator_);\n")
+    t = _one(t, "    /// A monitor whose reporter is reporter_ (the caller when zero).\n"
+                "    function create(address reporter_) external returns (address monitor) {\n",
+             "    /// A monitor whose reporter is reporter_ and whose orchestrator (setRegime)\n"
+             "    /// is orchestrator_ (the caller when zero).\n"
+             "    function create(address reporter_, address orchestrator_) external returns (address monitor) {\n")
+    t = _one(t, "CadlNormsMonitorBase(monitor).initialize(r, model);",
+             "CadlNormsMonitorBase(monitor).initialize(r, orchestrator_ == address(0) ? msg.sender : orchestrator_, model);")
+    return t
+
+
+# The observations of an instance in one word each (see _obs).
+_OBS = """
+// The observations of an instance (cadl 0.3.55): one word each, data.obs[n]:
+// the time on the clock of the contract (bits 0 to 95, int96), the time of
+// the trace, `now` (bits 96 to 191; the same without regimes), and 1 + the
+// index of the lifecycle state before it among the states of the model
+// (bits 192 to 207; 0 without a lifecycle, where no one reads it).
+function opush(EvalData storage data, uint256 n, int256 t, int256 now_, string memory st) {
+    uint256 k = 0;
+    if (data.hasLifecycle) {
+        (string[] memory states, ) = abi.decode(mrec(data, 8, 0), (string[], string[]));
+        bytes32 h = keccak256(bytes(st));
+        for (uint256 i = 0; i < states.length; i++) {
+            if (keccak256(bytes(states[i])) == h) { k = i + 1; break; }
+        }
+    }
+    data.obs[n] = uint256(uint96(int96(t))) | uint256(uint96(int96(now_))) << 96 | k << 192;
+}
+
+function otime(EvalData storage data, uint256 n) view returns (int256) {
+    return int96(uint96(data.obs[n]));
+}
+
+function onow(EvalData storage data, uint256 n) view returns (int256) {
+    return int96(uint96(data.obs[n] >> 96));
+}
+
+function ostate(EvalData storage data, uint256 n) view returns (string memory) {
+    uint256 k = data.obs[n] >> 192 & 0xffff;
+    if (k == 0) return "";
+    (string[] memory states, ) = abi.decode(mrec(data, 8, 0), (string[], string[]));
+    return states[k - 1];
+}
+"""
+
+
+def _subst_index(t: str, name: str, fn: str) -> str:
+    """`X.name[i]` -> `fn(X, i)` for X data or m.data, with i balanced."""
+    out, at = [], 0
+    for m in re.finditer(r"\b((?:m\.)?data)\." + name + r"\[", t):
+        if m.start() < at:
+            continue
+        i, depth = m.end(), 1
+        while depth:
+            depth += {"[": 1, "]": -1}.get(t[i], 0)
+            i += 1
+        out.append(t[at:m.start()] + f"{fn}({m.group(1)}, {t[m.end():i - 1]})")
+        at = i
+    return "".join(out) + t[at:]
+
+
+def _obs(t: str) -> str:
+    """The time, the time of the trace and the lifecycle state before an
+    observation in one word (opush) instead of a new word in each of two
+    arrays (three with regimes), and their lengths."""
+    t = _one(t, "    int256[] obsT;\n", "    mapping(uint256 => uint256) obs;   // the observations (opush)\n")
+    t = _one(t, "    string[] obsSt;          // lifecycle state before each observation\n", "")
+    t = _one(t, 'if (h == keccak256("now")) return Val(K_N, data.obsT[p], "");',
+             'if (h == keccak256("now")) return Val(K_N, onow(data, p), "");')
+    t = _one(t, "        m.data.obsT.push(t);\n        m.data.obsSt.push(before);\n",
+             "        opush(m.data, n, t, t, before);\n")
+    t = _subst_index(t, "obsT", "otime")
+    t = _subst_index(t, "obsSt", "ostate")
+    assert "obsT" not in t and "obsSt" not in t
+    return _one(t, "library CadlNormsEval {", _OBS + "\nlibrary CadlNormsEval {")
+
+
+def _cut(t: str, head: str) -> tuple[str, str]:
+    """The function of the contract that starts with `head` (with its doc
+    comment), and t without it."""
+    i = t.index(head)
+    j = t.index("\n    }\n", i) + len("\n    }\n")
+    k = i
+    while t.rfind("\n", 0, k - 1) >= 0 and t[t.rfind("\n", 0, k - 1) + 1:k].lstrip().startswith("///"):
+        k = t.rfind("\n", 0, k - 1) + 1
+    return t[k:j], t[:k] + t[j:]
+
+
+def _record_in_items(t: str) -> str:
+    """The recording of an observation (record, prune, newKnown) moves from
+    the implementation to CadlNormsItems, for the room of the regimes in
+    the runtime code of the implementation (EIP-170)."""
+    rec, t = _cut(t, "    function record(int256 t, ValIn[] calldata values,")
+    pr, t = _cut(t, "    function prune(bytes32 h) internal {")
+    nk, t = _cut(t, "    function newKnown(bytes32 h) internal view returns (bool) {")
+    rec = _one(rec, "            internal returns (bool) {", "            public returns (bool) {")
+    rec = _one(rec, "    function record(int256 t,", "    function record(Monitor storage m, int256 t,")
+    rec = _one(rec, "if (n > 0) newKnown(h);\n            prune(h);", "if (n > 0) newKnown(m, h);\n            prune(m, h);")
+    free = (pr.replace("    function prune(bytes32 h) internal {", "function prune(Monitor storage m, bytes32 h) {")
+            + nk.replace("    function newKnown(bytes32 h) internal view returns (bool) {",
+                         "function newKnown(Monitor storage m, bytes32 h) view returns (bool) {"))
+    free = "\n".join(x[4:] if x.startswith("    ") else x for x in free.split("\n"))
+    t = _one(t, "        if (newKnown(h)) m.data.known[h] = true;", "        if (newKnown(m, h)) m.data.known[h] = true;")
+    t = _one(t, "bool endHere = record(t, values, hasState, state, end);",
+             "bool endHere = CadlNormsItems.record(m, t, values, hasState, state, end);")
+    i = t.index("library CadlNormsItems {\n") + len("library CadlNormsItems {\n")
+    t = t[:i] + rec + "\n" + t[i:]
+    t = _one(t, "library CadlNormsItems {\n", free + "\nlibrary CadlNormsItems {\n")
+    # the copies of the operators of a norm (and their decoders) to CadlNormsMulti
+    lm, t = _cut(t, "    function loadMulti(uint256 i) internal {")
+    lg, t = _cut(t, "    function loadGeneral(uint256 i) internal {")
+    lib = ""
+    for x, old, new in ((lm, "    function loadMulti(uint256 i) internal {\n        if (m.loaded[i]) return;\n",
+                         "    function load(Monitor storage m, uint256 i) public {\n"),
+                        (lg, "    function loadGeneral(uint256 i) internal {\n        if (m.loaded[i]) return;\n",
+                         "    function gload(Monitor storage m, uint256 i) public {\n")):
+        lib += _one(x, old, new) + "\n"
+    t = _one(t, "{ loadMulti(i); CadlNormsMulti.note(", "{ if (!m.loaded[i]) CadlNormsMulti.load(m, i); CadlNormsMulti.note(")
+    t = _one(t, "{ loadGeneral(i); CadlNormsMulti.gnote(", "{ if (!m.loaded[i]) CadlNormsMulti.gload(m, i); CadlNormsMulti.gnote(")
+    i = t.index("library CadlNormsMulti {\n") + len("library CadlNormsMulti {\n")
+    return t[:i] + lib + t[i:]
 
 
 def shared_base(base: str) -> str:
@@ -1034,7 +1369,9 @@ def shared_base(base: str) -> str:
     t = _one(t, "        TermHead memory th = mthead(m.data, j);\n        if (th.kind == T_PREDICATE) {\n",
              "        { uint256 c = ctroot(j); if (c != 0) return tocc(m.data, c, j, n, msgs, created); }\n"
              "        TermHead memory th = mthead(m.data, j);\n        if (th.kind == T_PREDICATE) {\n")
-    return t
+    t, c = re.subn(r"mnorm\((m\.data|data), (\w+)\)\.id\b", r"mnormId(\1, \2)", t)
+    assert c >= 2, c
+    return _record_in_items(_obs(t))
 
 
 def data_contract(name: str, data: bytes) -> str:
@@ -1056,16 +1393,13 @@ def generate_shared(sos: SoSDefinition, contract: ContractDef, name: str | None 
     data contracts `<name>Data<k>` and CadlNormsMonitorFactory."""
     from . import norms_monitor_sol as M
     from ..norms_ir import regime_data
-    if regime_data(sos, contract) is not None:
-        raise NormsTargetUnsupported([
-            "the shared model (--shared-model) covers the monitors without regimes and "
-            "versions (cadl 0.3.55); generate this one per instance"])
     timed = [n.id for n in contract.norms if n.kind == "power" and n.effects is not None
              and getattr(n.effects, "suspend_for_ms", None) is not None]
     if timed:
         raise NormsTargetUnsupported([
             f"the shared model (--shared-model) does not encode the period of a suspension "
             f"(effects.for of {', '.join(timed)}); generate this monitor per instance"])
+    regimes = regime_data(sos, contract) is not None
     sol_name = name or M.monitor_name(contract.id)
     text = M.generate_norms_monitor_sol(sos, contract, sol_name, check=False)
     md = model_of(text)
@@ -1074,6 +1408,8 @@ def generate_shared(sos: SoSDefinition, contract: ContractDef, name: str | None 
     parts = chunks(data)
     bases = fixed_bases(recs)
     base = shared_base(M._base(None))
+    if regimes:
+        base = shared_regimes(base)
     ctext, nlibs = compiled(md)
     ttext, ntlibs = compiled_terms(md)
     lines = [
@@ -1089,7 +1425,8 @@ def generate_shared(sos: SoSDefinition, contract: ContractDef, name: str | None 
         "// CadlNormsItems and CadlNormsActs (in this order, linked), the data contracts",
         f"// {', '.join(f'{sol_name}Data{k}' for k in range(len(parts)))}, the implementation {sol_name},",
         "// and CadlNormsMonitorFactory(implementation, [data contracts in order]). Then",
-        "// factory.create(reporter) creates the monitor of each contract instance.",
+        ("// factory.create(reporter, orchestrator) creates the monitor of each contract instance."
+         if regimes else "// factory.create(reporter) creates the monitor of each contract instance."),
         f"pragma solidity >={M.SOLC_CHECKED[0]} <={M.SOLC_CHECKED[1]};",
         "",
         base,
@@ -1104,14 +1441,32 @@ def generate_shared(sos: SoSDefinition, contract: ContractDef, name: str | None 
         ttext,
         *[data_contract(f"{sol_name}Data{k}", p) + "\n" for k, p in enumerate(parts)],
     ]
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    if shared_runtime(text) > M.RUNTIME_LIMIT:
+        from ..norms_ir import MonitorTooLarge
+        raise MonitorTooLarge([
+            f"the implementation of the shared model is estimated at {shared_runtime(text)} B "
+            f"of runtime code, above {M.RUNTIME_LIMIT} B (EIP-170)"])
+    return text
 
 
-# An upper estimate of the runtime code of the implementation (bytes): it
-# does not depend on the model; measured with solc 0.8.24 and 0.8.37, 1 and
-# 200 runs (23 198 at most, with the calls of the compiled contents and
-# terms and the packed state of the instance), plus about 0.5 %.
-SHARED_RUNTIME = 23300
+# Upper estimates of the runtime code of the implementation (bytes), without
+# and with regimes: measured with solc 0.8.24 and 0.8.37, 1 and 200 runs
+# (with record and the copies of the operators in the libraries), plus
+# about 0.5 %; and per line of `croot` (the compiled roots of 32 node ids,
+# up to the last one), which the implementation reads (evalTruth) and
+# which grows with the model.
+SHARED_RUNTIME = 19250
+SHARED_REGIMES_RUNTIME = 22800
+CROOT_LINE = 88
+
+
+def shared_runtime(text: str) -> int:
+    """The estimate of the runtime code of the implementation of `text`."""
+    i = text.find("\nfunction croot(uint256 id)")
+    lines = text[i:text.index("\n}\n", i)].count("if (id < ") if i >= 0 else 0
+    base = SHARED_REGIMES_RUNTIME if "function setRegime(" in text else SHARED_RUNTIME
+    return base + CROOT_LINE * lines
 
 
 def shared_report(text: str) -> str:
@@ -1120,7 +1475,8 @@ def shared_report(text: str) -> str:
     sizes = [len(m.group(1)) // 2 - 1 for m in re.finditer(r'bytes memory b = hex"([0-9a-f]*)";', text)]
     return (f"shared model: {sum(sizes)} B in {len(sizes)} data contract(s) "
             f"({', '.join(str(x) for x in sizes)} B; at most {CHUNK} each, EIP-170); "
-            f"implementation runtime code {SHARED_RUNTIME} B of 24576 (estimate); compiled "
+            f"implementation runtime code {shared_runtime(text)} B of 24576 (estimate); compiled "
             f"contents and terms in {len(re.findall(r'^library CadlNormsCompiled', text, re.M))} + "
             f"{len(re.findall(r'^library CadlNormsTerms', text, re.M))} libraries; a clone per "
-            f"instance: CadlNormsMonitorFactory.create(reporter)")
+            f"instance: CadlNormsMonitorFactory.create(reporter"
+            f"{', orchestrator' if 'function setRegime(' in text else ''})")

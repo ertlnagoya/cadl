@@ -24,8 +24,8 @@ OUT.json.deploy.json: {"gas": the gas of the creation of the monitor,
 "shared": {"data": [data contracts], "factory": name} (cadl 0.3.55): the
 monitor has a shared model; the data contracts, the implementation (the
 monitor) and the factory are deployed once, and the runs go to a clone
-that factory.create(0) makes ("gas" is that of create, "once" the gas of
-each deployment).
+that factory.create(0) makes, create(0, 0) with regimes ("gas" is that
+of create, "once" the gas of each deployment).
 OUT.json: per run, per step: {"error": text} for a reverted call, or
 {"verdicts": [states, verdicts, assumptions, guarantees], "logs": [...]}.
 """
@@ -121,9 +121,12 @@ def main() -> int:
         fcode = contracts[shared["factory"]]["bin"] + encode(["address", "address[]"], [impl, data]).hex()
         factory = chain.deploy(fcode)
         once["factory"] = chain.gas
+        # create(reporter), or create(reporter, orchestrator) with regimes
+        nargs = job.get("ctor_args", 1)
+        sig = "create(" + ",".join(["address"] * nargs) + ")"
         create = {"from": chain.acct, "to": factory, "gas": GAS,
-                  "data": "0x" + (keccak(text="create(address)")[:4]
-                                  + encode(["address"], ["0x" + "00" * 20])).hex()}
+                  "data": "0x" + (keccak(text=sig)[:4]
+                                  + encode(["address"] * nargs, ["0x" + "00" * 20] * nargs)).hex()}
         address = decode(["address"], _bytes(chain.t.call(create)))[0]
         receipt = chain.t.get_transaction_receipt(chain.t.send_transaction(create))
         assert receipt.get("status") != 0, "create failed"

@@ -70,9 +70,10 @@ def main(argv: list[str] | None = None) -> int:
     codegen_cmd.add_argument("--shared-model", dest="shared_model", action="store_true",
                              help="solidity: the model of a norms monitor is written once, in "
                                   "data contracts, and each contract instance is a clone made by "
-                                  "CadlNormsMonitorFactory.create(reporter), which keeps only its "
-                                  "state (contracts without regimes and versions; the others get "
-                                  "the monitor per instance)")
+                                  "CadlNormsMonitorFactory.create(reporter) (create(reporter, "
+                                  "orchestrator) with regimes), which keeps only its state "
+                                  "(contracts without versions; with versions they get the "
+                                  "monitor per instance)")
 
     # agents-decide command
     decide_cmd = subparsers.add_parser(
@@ -1123,8 +1124,7 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
             from .codegen.solidity.norms_monitor_sol import size_report
             print(f"    {size_report(m['text'])}")
             if args.shared_model:
-                print("    (per instance: the shared model covers contracts without regimes "
-                      "and versions)")
+                print("    (per instance: the shared model covers contracts without versions)")
     if any("part" in m for m in listed):
         print("  A contract split into parts: give every part the same observations "
               "(the lifecycle state included); each part decides its own norms")
