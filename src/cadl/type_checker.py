@@ -1335,6 +1335,7 @@ class TypeChecker:
         N-17: an obligation or a prohibition with `deadline:` in a contract
         that some regime does not have in force; its deadline stops while
         the contract is out of force (F.5, "Contracts not in force").
+        Also N-17: such a norm that a power suspends and no power resumes.
         N-18: an obligation with `deadline:` in a contract whose lifecycle
         reaches a terminal state, from the initial state, without the
         message of its content, when another obligation with a shorter
@@ -1364,6 +1365,28 @@ class TypeChecker:
                         f"out of force, so a duty left undone there is not violated "
                         f"until the contract is in force again (N-17)", n.loc,
                     )
+
+        # Also N-17: a power suspends a norm with a deadline and no power
+        # resumes it; its deadline stops for good (F.5, item 7). Not for a
+        # norm that `until:` or a power can end, nor for a suspension with a
+        # period (`for:`), which ends by itself.
+        ended = {x for m in contract.norms if m.kind == "power" and m.effects
+                 for x in m.effects.resume + m.effects.discharge}
+        for n in timed:
+            if n.id in ended or n.until:
+                continue
+            by = [m.id for m in contract.norms
+                  if m.kind == "power" and m.effects and n.id in m.effects.suspend
+                  and getattr(m.effects, "suspend_for_ms", None) is None]
+            if by:
+                self.result.add_warning(
+                    f"The {n.kind} '{n.id}' of {ctx} has a deadline, and the power"
+                    f"{'s' if len(by) > 1 else ''} {', '.join(repr(x) for x in by)} "
+                    f"suspend{'' if len(by) > 1 else 's'} it, but no power resumes it: "
+                    f"its deadline stops while it is suspended, so a duty left undone "
+                    f"is never violated, and the end of the instance settles it as "
+                    f"discharged (N-17). Add a power that resumes it", n.loc,
+                )
 
         lc = contract.lifecycle
         if lc is not None and lc.terminal:

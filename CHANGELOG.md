@@ -12,7 +12,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   accepted, and in the targets.
 - `cadl check` warnings:
   - N-17: a norm with a deadline in a contract that a regime suspends.
-    Its deadline stops while the contract is out of force.
+    Its deadline stops while the contract is out of force. Also a norm
+    with a deadline that a power suspends and no power resumes.
   - N-18: an obligation that the end of the instance settles as
     discharged before its deadline. The end can come from:
     - a transition on the content of an obligation with a shorter

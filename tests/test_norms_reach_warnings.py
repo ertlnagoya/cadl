@@ -83,6 +83,63 @@ def test_n17_not_for_a_contract_in_force_in_every_regime():
     assert _warnings(text, "N-17") == []
 
 
+def _postpone(resume: bool) -> str:
+    text = ACTORS + """\
+  contracts:
+    - id: CASE
+      parties: [EDGE, LEDGER]
+      norms:
+        - id: review
+          kind: obligation
+          bearer: EDGE
+          trigger: "LEDGER -> EDGE : request"
+          content: "EDGE -> LEDGER : review"
+          deadline: 24h
+        - id: postpone
+          kind: power
+          bearer: LEDGER
+          content: "LEDGER -> EDGE : postpone"
+          effects:
+            suspend: [review]
+"""
+    if resume:
+        text += """\
+        - id: go_on
+          kind: power
+          bearer: LEDGER
+          content: "LEDGER -> EDGE : go_on"
+          effects:
+            resume: [review]
+"""
+    return text
+
+
+def test_n17_a_duty_suspended_and_never_resumed():
+    got = _warnings(_postpone(False), "N-17")
+    assert len(got) == 1, got
+    assert "'review'" in got[0] and "'postpone'" in got[0] and "no power resumes it" in got[0]
+
+
+def test_n17_not_when_a_power_resumes_it():
+    assert _warnings(_postpone(True), "N-17") == []
+
+
+def test_n17_not_when_until_or_a_power_can_end_it():
+    text = _postpone(False).replace(
+        'trigger: "LEDGER -> EDGE : request"',
+        'trigger: "LEDGER -> EDGE : request"\n          until: "LEDGER -> EDGE : drop"')
+    assert _warnings(text, "N-17") == []
+    text = _postpone(False) + """\
+        - id: close
+          kind: power
+          bearer: LEDGER
+          content: "LEDGER -> EDGE : close"
+          effects:
+            discharge: [review]
+"""
+    assert _warnings(text, "N-17") == []
+
+
 # --- N-18 --------------------------------------------------------------------------
 
 def _lifecycle(notice_deadline: str, notice_content: str = '"EDGE -> SUBJECT : notice"') -> str:
