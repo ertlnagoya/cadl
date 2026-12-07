@@ -20,9 +20,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   (G.5) a prohibition with `limit: n` is in force once n allowed
   messages have matched it, so the (n+1)-th is denied. N-12 and N-13 do
   not warn about a prohibition with `limit:`. The IR has the key `limit`.
-  The norms monitors of the OPA and Solidity targets leave out a
-  contract with `limit:`, and `cadl norms-check` reports a prohibition
-  with `limit:` as not translated, each with the reason.
+  The norms monitors of the OPA and Solidity targets evaluate it too,
+  also with versions. `cadl norms-check` keeps the count from 0 to
+  n + 1 for each norm with `limit: n`, and its report says so when n is
+  above 8 (the count multiplies the number of states by up to n + 2).
 
 ## [0.3.54] — 2026-12-04
 

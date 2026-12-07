@@ -93,6 +93,8 @@ MAX_VALUATIONS = 50000
 DEFAULT_MAX_STATES = 50000
 MAX_STATES_BOUND = 1000000
 MAX_ATOMS = 16
+# above this `limit:`, the report notes how much the count adds to the states
+LIMIT_NOTE = 8
 MAX_INSTANCES = 4
 MAX_COMMANDS = 32768
 
@@ -540,6 +542,7 @@ class NormInfo:
     slot: int = -1                     # its variables, the same in every version
     on_amendment: str = "carry_over"
     transform_to: str | None = None
+    limit: int | None = None           # limit: of a prohibition (F.5, item 9)
 
     @property
     def judged(self) -> bool:
@@ -1664,16 +1667,17 @@ class Translator:
                          (list(d.effects.discharge), (ACTIVE, SUSPENDED), DISCHARGED)]
         n.starts = d.trigger is None and d.id not in self.targets
         try:
-            if d.kind == "prohibition" and getattr(d, "limit", None) is not None:
-                # a permission is checked only for whether it can be
-                # activated, which limit: does not change
-                raise _Refuse("limit: (a count of the occurrences of the content) is "
-                              "not translated")
+            if d.kind in ("prohibition", "permission") and getattr(d, "limit", None) is not None:
+                n.limit = d.limit
+                if d.limit > LIMIT_NOTE:
+                    self._note(f"{d.id}: limit: {d.limit} keeps a count from 0 to "
+                               f"{d.limit + 1} per instance, which multiplies the number "
+                               f"of states by up to {d.limit + 2}")
             if d.trigger:
                 n.trigger = self._term(d.trigger, self.events)
             if d.until:
                 n.until = self._term(d.until, self.events)
-            if d.kind in ("obligation", "prohibition", "power"):
+            if d.kind in ("obligation", "prohibition", "power") or n.limit is not None:
                 n.content = self._term(d.content, self.events, temporal=True, edge=False)
                 if d.kind == "power" and n.content.kind not in ("event", "message"):
                     # norms-eval: such a power is never exercised
@@ -4460,6 +4464,7 @@ class NormsModel:
             self._add(f"pe_{pid}", None, None, False,
                       f"predicate {pid} held at the previous observation")
         self.el_cap: dict = {}
+        self.ct_cap: dict = {}
         for vts in self.vt:
             for nid in self.slot_ids:
                 defs = [n for t in vts for n in t.model_norms() if n.id == nid]
@@ -4487,6 +4492,11 @@ class NormsModel:
                               f"a candidate of {n0.uid} decided true, not yet judged")
                     self._add(f"sf_{n0.stem}", None, None, False,
                               f"a candidate of {n0.uid} decided not true, not yet judged")
+                lims = [n.limit for n in defs if n.limit is not None]
+                if lims:
+                    self.ct_cap[nid] = max(lims)
+                    self._add(f"ct_{n0.stem}", 0, max(lims) + 1, 0,
+                              f"occurrences of the content of {n0.uid} (saturated)")
                 if n0.kind == "power":
                     self._add(f"ex_{n0.stem}", None, None, False, f"{n0.uid} has been exercised")
                 if any(n.judged and n.reparation and t.by_id.get(n.reparation) is not None
@@ -4515,6 +4525,9 @@ class NormsModel:
                       f"a candidate of {n.uid} decided true, not yet judged")
             self._add(f"sf_{n.stem}", None, None, False,
                       f"a candidate of {n.uid} decided not true, not yet judged")
+        if n.limit is not None:
+            self._add(f"ct_{n.stem}", 0, n.limit + 1, 0,
+                      f"occurrences of the content of {n.uid} (saturated)")
         if n.kind == "power":
             self._add(f"ex_{n.stem}", None, None, False, f"{n.uid} has been exercised")
         rep = tr.by_id.get(n.reparation) if n.reparation and n.judged else None
@@ -4684,6 +4697,8 @@ class NormsModel:
                 e = ir.V(f"el_{n.stem}")
                 el[n.id] = ir.ITE(ir.AND(ir.EQ(S[n.id], ACTIVE), ir.LE(e, cap)),
                                   ir.ADD(e, 1), e)
+        # occurrences of the content of a prohibition with limit:
+        ct = {n.id: ir.V(f"ct_{n.stem}") for n in slot_norms if self.has(f"ct_{n.stem}")}
         # pending candidates of temporal contents: one more observation
         slots, ht, sf = {}, {}, {}
         for n in pre_norms:
@@ -4736,6 +4751,7 @@ class NormsModel:
                 af = ir.OR(af, df)
         # step 1: counts-as
         occ_ev: dict = {}
+        edge_ev: dict = {}                   # event -> creations by predicate rules
         created: list = []                   # (event, performer) of message rules
         for r in tr.rules:
             if r.status != "model":
@@ -4750,6 +4766,19 @@ class NormsModel:
             else:
                 e = ir.AND(ir.C(ch.vector[r.when.pred] == "T"), ir.NOT(ir.V(f"pe_{r.when.pred}")))
                 occ_ev[r.creates] = ir.OR(occ_ev.get(r.creates, ir.FALSE), e)
+                edge_ev.setdefault(r.creates, []).append(e)
+
+        def occurrences(term: Term, base: tuple) -> tuple:
+            """base plus the number of occurrences of a message or event
+            content at this observation (limit:, F.5 item 9)."""
+            if term.kind == "message":
+                return ir.ADD(base, sum(1 for i in term.atoms if i in msgs))
+            if term.kind == "event":
+                e = ir.ADD(base, sum(1 for name, _ in created if name == term.event))
+                for b in edge_ev.get(term.event, []):
+                    e = ir.ITE(b, ir.ADD(e, 1), e)
+                return e
+            return base
 
         def occurs(term: Term) -> tuple:
             if term.kind == "event":
@@ -4812,7 +4841,20 @@ class NormsModel:
                 act = ir.EQ(s, ACTIVE)
                 open_ = ir.TRUE if n.deadline is None else ir.LE(el[n.id], n.deadline)
                 t = n.content
-                if t.kind == "temporal":
+                if n.limit is not None and n.id in ct:
+                    # limit: each occurrence in the window counts; the
+                    # occurrence beyond the limit violates the prohibition
+                    old = ct[n.id]
+                    cap = (self.ct_cap.get(n.id, n.limit) if self.versioned else n.limit) + 1
+                    total = occurrences(t, old)
+                    total = ir.ITE(ir.LE(total, cap), total, ir.C(cap))
+                    some = ir.NOT(ir.LE(occurrences(t, ir.C(0)), 0))
+                    hit = ir.AND(act, open_, some, ir.NOT(ir.LE(total, n.limit)))
+                    fail = ir.AND(act, ir.NOT(open_))
+                    ct[n.id] = ir.ITE(ir.AND(act, open_), total, old)
+                    s = ir.ITE(hit, viol_code, ir.ITE(fail, ir.C(FULFILLED), s))
+                    newviol[n.id] = hit
+                elif t.kind == "temporal":
                     p0, d0 = _tstep(t.op, 1, False, self._vals(t, ch))
                     hit = ir.AND(act, ir.OR(ir.AND(open_, ir.C(d0 == "T")), ht[n.id]))
                     old_pending = ir.OR(*(ir.NOT(ir.EQ(x, 0)) for x in slots[n.id][1:]))
@@ -4832,6 +4874,15 @@ class NormsModel:
                 else:
                     s = ir.ITE(hit, viol_code, ir.ITE(fail, ir.C(FULFILLED), s))
                     newviol[n.id] = hit
+            elif n.kind == "permission" and n.limit is not None and n.id in ct:
+                # limit: the permission is discharged when the limit is reached
+                act = ir.EQ(s, ACTIVE)
+                old = ct[n.id]
+                cap = (self.ct_cap.get(n.id, n.limit) if self.versioned else n.limit) + 1
+                total = occurrences(n.content, old)
+                total = ir.ITE(ir.LE(total, cap), total, ir.C(cap))
+                ct[n.id] = ir.ITE(act, total, old)
+                s = ir.ITE(ir.AND(act, ir.NOT(ir.LE(total, n.limit - 1))), ir.C(DISCHARGED), s)
             if n.until is not None:
                 s = ir.ITE(ir.AND(occurs(n.until), ir.IN(s, IN_FORCE)), ir.C(DISCHARGED), s)
             S[n.id] = s
@@ -4882,6 +4933,8 @@ class NormsModel:
             final = ir.IN(s, FINAL)
             if n.id in el:
                 out[f"el_{n.stem}"] = ir.ITE(final, ir.C(0), el[n.id])
+            if n.id in ct:
+                out[f"ct_{n.stem}"] = ir.ITE(final, ir.C(0), ct[n.id])
             if n.id in slots:
                 for a, x in enumerate(slots[n.id]):
                     out[f"sl_{n.stem}_{a}"] = ir.ITE(final, ir.C(0), x)

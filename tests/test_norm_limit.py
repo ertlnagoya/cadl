@@ -5,6 +5,7 @@ prohibition is violated at the (n+1)-th."""
 from __future__ import annotations
 
 import json
+import random
 import subprocess
 import textwrap
 
@@ -12,11 +13,19 @@ import pytest
 
 from cadl.agents import build_policy
 from cadl.agents_runtime import parse_run_trace, run as run_boundary
-from cadl.codegen import generate, norms_monitors
+from cadl.codegen import generate
+from cadl.codegen.opa.norms_monitor_rego import generate_norms_monitor_rego, monitor_package
+from cadl.codegen.solidity.norms_monitor_sol import generate_norms_monitor_sol, monitor_name
 from cadl.norms_check import build_model
 from cadl.norms_eval import evaluate, parse_trace
 from cadl.parser import parse
 from cadl.type_checker import type_check
+
+from tests import norms_targets_support as S
+
+needs_opa = pytest.mark.skipif(S.opa_binary() is None, reason="the opa binary is not on PATH")
+needs_evm = pytest.mark.skipif(S.solc_binary() is None or S.evm_python() is None,
+                               reason="no solc or no EVM (CADL_EVM_PYTHON)")
 
 
 def make_sos(norms: str, agents: bool = False, rules: str = ""):
@@ -251,15 +260,194 @@ def test_python_monitor_agrees_with_norms_eval(tmp_path):
     assert got["norms"][0]["state"] == "violated"
 
 
-@pytest.mark.parametrize("target", ["opa", "solidity"])
-def test_ir_monitors_leave_out_the_contract(target):
-    (entry,) = norms_monitors(make_sos(QUOTA), target)
-    assert entry["text"] is None
-    assert any("limit:" in r for r in entry["reasons"])
+MIXED = MAY + QUOTA.replace("limit: 2", "limit: 2\n  deadline: 9s") + """
+- id: pause
+  kind: power
+  bearer: D
+  content: "D -> R[i] : pause"
+  effects: { suspend: [quota, may_use] }
+- id: go
+  kind: power
+  bearer: D
+  content: "D -> R[i] : go"
+  effects: { resume: [quota, may_use] }
+"""
 
 
-def test_norms_check_does_not_translate_a_quota():
-    model = build_model(make_sos(MAY + QUOTA), "C", bindings=["i=1"])
+def _traces(seed, count):
+    rng = random.Random(seed)
+    names = [("D", "R[1]", "issue"), ("D", "R[1]", "pause"), ("D", "R[1]", "go"),
+             ("R[1]", "D", "use"), ("R[1]", "D", "use"), ("R[2]", "D", "use")]
+    out = []
+    for _ in range(count):
+        lines, t = [{"t": 0, "bindings": {"i": 1}}], 0
+        for _ in range(rng.randint(3, 9)):
+            t += rng.choice([1, 2, 3.5, 5])
+            obs = {"t": t}
+            if rng.random() < 0.8:
+                obs["messages"] = [msg(*rng.choice(names)) for _ in range(rng.choice([1, 1, 2]))]
+            lines.append(obs)
+        if rng.random() < 0.5:
+            lines.append({"t": t + 1, "end": True})
+        out.append([json.dumps(x) for x in lines])
+    return out
+
+
+def _seen(sos, traces):
+    out = set()
+    for lines in traces:
+        for n in evaluate(sos, parse_trace(lines))["norms"]:
+            out.add((n["id"], n["state"]))
+    return out
+
+
+@needs_opa
+def test_opa_monitor_agrees_with_norms_eval(tmp_path):
+    sos = make_sos(MIXED)
+    traces = _traces(3, 50)
+    refs = [S.reference(sos, lines) for lines in traces]
+    got = S.run_opa(generate_norms_monitor_rego(sos, sos.contracts[0]),
+                    monitor_package("C"), traces, refs, tmp_path)
+    assert S.compare(refs, got) == []
+    assert {("quota", "violated"), ("quota", "fulfilled"),
+            ("may_use", "discharged")} <= _seen(sos, traces)
+
+
+@needs_evm
+def test_solidity_monitor_agrees_with_norms_eval(tmp_path):
+    sos = make_sos(MIXED)
+    c = sos.contracts[0]
+    traces = _traces(5, 12)
+    refs = [S.reference(sos, lines) for lines in traces]
+    compiled = S.compile_solidity(generate_norms_monitor_sol(sos, c), monitor_name(c.id),
+                                  tmp_path)
+    runs = [S.sol_run(lines, r.get("quantities", [])) for lines, r in zip(traces, refs)]
+    raw = S.run_evm(compiled, f"Monitor.sol:{monitor_name(c.id)}", runs, tmp_path)
+    got = S.sol_results(raw, runs, [n.id for n in c.norms])
+    assert S.compare(refs, got) == []
+
+
+def _differential(m, seed, **kw):
+    from cadl.norms_check import PrismModel, compare_path, evaluate_path, random_paths
+    pm = PrismModel(m.prism_text(), {"early_end": True})
+    paths = (random_paths(m.tr, 60, seed=seed, p_message=0.6, **kw)
+             + random_paths(m.tr, 30, seed=seed + 1, p_message=0.4, full_length=True, **kw))
+    seen = set()
+    for p in paths:
+        assert not compare_path(m, pm, p), p
+        for n in evaluate_path(m.tr, p)["norms"]:
+            seen.add((n["id"], n["state"]))
+    return seen
+
+
+def test_norms_check_translates_a_quota():
+    model = build_model(make_sos(MIXED), "C", bindings=["i=1"])
     status = {n.id: (n.status, n.reason) for n in model.tr.norms}
-    assert status["quota"][0] == "untranslated" and "limit:" in status["quota"][1]
-    assert status["may_use"][0] != "untranslated"
+    assert status["quota"][0] == "model" and status["may_use"][0] == "model"
+    assert "ct_" in model.prism_text()
+    assert ("quota", "fulfilled") in _differential(model, 41)
+    # without the window the occurrence beyond the limit is reached
+    model = build_model(make_sos(MIXED.replace("limit: 2\n  deadline: 9s", "limit: 2")),
+                        "C", bindings=["i=1"])
+    assert {("quota", "violated"), ("may_use", "discharged")} <= _differential(model, 42)
+
+
+def test_norms_check_counts_institutional_events():
+    sos = make_sos(MIXED.replace('content: "R[i] -> D : use"', "content: used")
+                   .replace("limit: 2\n  deadline: 9s", "limit: 1"), rules=EVENT_RULES)
+    model = build_model(sos, "C", bindings=["i=1"])
+    assert ("quota", "violated") in _differential(model, 43)
+
+
+def test_norms_check_versions_keep_the_count():
+    v1, v2 = _version(MIXED, 1), _version(TIGHTER, 2)
+    model = build_model(v1, "C", bindings={"i": 1}, versions=[("v2.cadl", v2)])
+    seen = _differential(model, 45, p_amend=0.3)
+    assert ("quota", "violated") in seen
+
+
+EVENT_RULES = """
+counts_as:
+  - when: "R[i] -> D : use"
+    creates: used
+"""
+
+
+@needs_opa
+def test_opa_monitor_counts_institutional_events(tmp_path):
+    sos = make_sos(MIXED.replace('content: "R[i] -> D : use"', "content: used")
+                   .replace("limit: 2\n  deadline: 9s", "limit: 1"), rules=EVENT_RULES)
+    assert type_check(sos).ok
+    traces = _traces(4, 30)
+    refs = [S.reference(sos, lines) for lines in traces]
+    got = S.run_opa(generate_norms_monitor_rego(sos, sos.contracts[0]),
+                    monitor_package("C"), traces, refs, tmp_path)
+    assert S.compare(refs, got) == []
+    assert ("quota", "violated") in _seen(sos, traces)
+
+
+# --- the versions of a run (K.11, F.6): an amendment keeps the count ---------------
+
+def _version(norms: str, version: int) -> object:
+    amend = ('  amendment:\n    transitional: { default: switch }\n' if version == 1 else
+             '  amendment:\n    previous: "1"\n    effective: { period: 2 }\n'
+             '    transitional: { default: switch }\n')
+    src = (
+        "sos:\n  name: T\n" f'  version: "{version}"\n'
+        "  extensions:\n    - norms: 0.1\n    - amendment: 0.1\n" + amend +
+        "  actors:\n    - {id: D, role: d}\n    - {id: \"R[1..2]\", role: r}\n"
+        "  contracts:\n    - id: C\n      parties: [D, \"R[i]\"]\n"
+        "      norms:\n" + textwrap.indent(textwrap.dedent(norms), "        "))
+    return parse(src)
+
+
+def _version_traces(seed, count):
+    rng = random.Random(seed)
+    out = []
+    for lines in _traces(seed, count):
+        recs = [json.loads(x) for x in lines]
+        k = rng.randrange(1, len(recs))
+        for j in range(k, len(recs)):
+            recs[j]["version"] = "2"
+        out.append([json.dumps(r) for r in recs])
+    return out
+
+
+TIGHTER = MIXED.replace("limit: 2\n  deadline: 9s", "limit: 1\n  deadline: 9s").replace(
+    "  limit: 2\n  content: \"R[i] -> D : use\"", "  limit: 3\n  content: \"R[i] -> D : use\"")
+
+
+@needs_opa
+def test_opa_versions_keep_the_count(tmp_path):
+    from cadl.codegen.opa.norms_monitor_rego import generate_norms_monitor_rego_versions
+    soses = [_version(MIXED, 1), _version(TIGHTER, 2)]
+    assert all(type_check(x).ok for x in soses)
+    traces = _version_traces(6, 30)
+    refs = [S.reference_versions(soses, t) for t in traces]
+    text = generate_norms_monitor_rego_versions(soses[0], soses[0].contracts[0], soses[1:])
+    got = S.run_opa(text, monitor_package("C"), traces, refs, tmp_path)
+    assert S.compare_versions(refs, got) == []
+
+
+@needs_evm
+def test_solidity_versions_keep_the_count(tmp_path):
+    from cadl.codegen.solidity.norms_monitor_sol import generate_norms_monitor_sol_versions
+    from tests import versions_targets_support as V
+    soses = [_version(MIXED, 1), _version(TIGHTER, 2)]
+    traces = _version_traces(8, 10)
+    refs = [S.reference_versions(soses, t) for t in traces]
+    c = soses[0].contracts[0]
+    compiled = S.compile_solidity(generate_norms_monitor_sol_versions(soses[0], c, soses[1:]),
+                                  monitor_name(c.id), tmp_path)
+    runs = [V.sol_run_versions(t, r.get("quantities", [])) for t, r in zip(traces, refs)]
+    raw = S.run_evm(compiled, f"Monitor.sol:{monitor_name(c.id)}", runs, tmp_path,
+                    ctor_args=2, ids=True)
+    assert S.compare_versions(refs, V.sol_results_versions(raw, runs)) == []
+
+
+def test_norms_check_notes_a_large_limit():
+    small = build_model(make_sos(MIXED), "C", bindings=["i=1"])
+    assert not any("multiplies the number of states" in x for x in small.tr.notes)
+    big = build_model(make_sos(MIXED.replace("limit: 2", "limit: 9")), "C", bindings=["i=1"])
+    assert any(x.startswith("quota: limit: 9 keeps a count from 0 to 10")
+               and "by up to 11" in x for x in big.tr.notes), big.tr.notes

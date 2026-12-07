@@ -400,12 +400,9 @@ def build_ir(sos: SoSDefinition, contract: ContractDef) -> dict:
         entry: dict = {
             "id": d.id, "kind": d.kind,
             "deadline": x.deadline,
+            "limit": d.limit,
             "target": d.id in eng.targets,
         }
-        if d.limit is not None:
-            reasons.append(f"{where}: limit: (a count of the occurrences of the content) "
-                           "is not translated")
-            continue
         try:
             # the engine refuses a norm it could not judge (N-16), so every
             # norm here has its terms

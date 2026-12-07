@@ -962,9 +962,40 @@ content_judge(rec, i, nd) := set_now(rec, "fulfilled") if {
 
 undecided(i, cands) := [k | some k in cands; vk(cval(i, k)) == "D"]
 
-judge_content(rec, i, nd) := content_judge(rec, i, nd) if {
+judge_content(rec, i, nd) := limit_judge(rec, nd) if {
+	rec.state == "active"
+	nd.limit != null
+} else := content_judge(rec, i, nd) if {
 	rec.state == "active"
 	nd.kind in {"obligation", "prohibition"}
+} else := rec
+
+# `limit:` (F.5, item 9): each occurrence of the content in the window
+# counts; the count is kept in the record
+occurrences(j) := count(msg_matches[j]) if {
+	model.terms[j].kind == "message"
+	not model.terms[j].error
+} else := count([e | some e in created; e.name == model.terms[j].text]) if {
+	model.terms[j].kind == "event"
+	not model.terms[j].error
+} else := 0
+
+new_occurrences(rec, nd) := occurrences(nd.content) if {
+	is_open(rec, nd)
+} else := 0
+
+limit_judge(rec, nd) := limit_decide(object.union(rec, {"count": object.get(rec, "count", 0) + new_occurrences(rec, nd)}), nd, new_occurrences(rec, nd))
+
+limit_decide(rec, nd, new) := set_now(rec, "violated") if {
+	nd.kind == "prohibition"
+	new > 0
+	rec.count > nd.limit
+} else := set_now(rec, "fulfilled") if {
+	nd.kind == "prohibition"
+	not is_open(rec, nd)
+} else := set_now(rec, "discharged") if {
+	nd.kind == "permission"
+	rec.count >= nd.limit
 } else := rec
 
 judge_until(rec, nd) := set_now(rec, "discharged") if {
