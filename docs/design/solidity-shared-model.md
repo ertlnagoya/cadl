@@ -1,8 +1,9 @@
 # Design: a shared model for the Solidity norms monitor (cadl 0.3.55)
 
 Status: being implemented on branch `claude/solidity-monitor-scale-64819a`
-(item 7, option B of the IW3IP combo study). The first step covers the
-monitor without regimes and versions; the rest is listed under "Steps".
+(item 7, option B of the IW3IP combo study). The shared form covers the
+monitor without versions, with or without regimes; versions are listed
+under "Steps".
 
 ## Problem
 
@@ -55,8 +56,10 @@ kind:
 | 10 temporal | `Temporal` of a norm with one temporal operator (by norm) | the norms |
 | 11 multi | the operators of a norm with two or more (`MultiModel`) (by norm) | the norms |
 | 12 general | the operators of a General content (`GeneralModel`) (by norm) | the norms |
+| 13 to 15 | the parts of nodes, terms and norms that an observation reads alone | |
+| 16 regimes | `(string initial, string[] names, bool[] out)` | 1, or none without regimes |
 
-The data starts with a table of 13 offsets (4 bytes each), one per
+The data starts with a table of 17 offsets (4 bytes each), one per
 kind, to the kind's own table: its count (4 bytes) and count + 1
 offsets of its records (4 bytes each). Reading record i of kind k
 costs three EXTCODECOPY (the kind, the two offsets, the record) and one
@@ -116,7 +119,7 @@ the libraries, the data of the model, the implementation and a factory;
 
 `cadl codegen -t solidity` keeps the per-instance form by default.
 `--shared-model` generates the shared form (for the monitors without
-regimes and versions, first step). The two forms have the same
+versions, with or without regimes). The two forms have the same
 operations, events and verdicts; the tests run the same traces on both
 and compare them with the reference evaluator (`cadl norms-eval`).
 `--shared-model` and `--split-norms` combine: each part gets its model
@@ -186,8 +189,8 @@ With the contents compiled, the observations of the IW3IP request cost
 4.9M gas, and 3.1M of it is storage: 1.9M of new words written and 1.1M of
 cold reads. A new storage word costs 22 100 gas, so the shared form
 writes fewer words (`_state`, `_status` and `_words` in
-`norms_monitor_shared.py`; the per-instance form, and so the forms with
-regimes and versions, are as before):
+`norms_monitor_shared.py`; the per-instance form, with or without
+regimes and versions, is as before):
 
 - **Values.** A value of a quantity is one word: its observation (32
   bits), its kind, and the number as int128; a string, or a number beyond
@@ -240,16 +243,51 @@ of the observations (two arrays), the times of the norms that end
 (`before`), and the commitment. The implementation is at most 23 198 B (solc 0.8.37,
 200 runs), 1.4 KB below EIP-170.
 
+## Regimes
+
+A contract that some regime of the file does not have in force (A.7.1)
+gets the regime part of the per-instance monitor
+(`norms_monitor_regimes.sol`): the clock of the contract stops while it is
+not in force, `observe`, `finish` and `nextDeadline` wrap those of the
+base, and an orchestrator sets the regime with `setRegime`. In the shared
+form (`shared_regimes` in `norms_monitor_shared.py`):
+
+- the regimes are in the model, kind 16: the initial regime, the names
+  and whether each has the contract out of force. `setRegime` reads them
+  and keeps one flag, whether the current regime has the contract out of
+  force, so an observation does not read the model for it; `regime()`
+  gives the initial regime until the first `setRegime`;
+- the state of the regimes (the orchestrator, the flags, the time of the
+  trace, the time out of force and when the contract left force) is three
+  words, the times as int96;
+- the factory creates a clone with `create(reporter, orchestrator)`, and
+  `initialize` takes the orchestrator;
+- the values of an observation at which the contract is not in force are
+  recorded by `CadlNormsItems.hold`.
+
+The regime part adds about 3.3 KB to the implementation, more than the
+room left below EIP-170. So the shared form, with or without regimes,
+moves code from the implementation to the libraries: the recording of an
+observation (`record`, with `prune` and `newKnown`) to `CadlNormsItems`,
+and the copies of the operators of a norm (`loadMulti`, `loadGeneral`,
+with their decoders) to `CadlNormsMulti`. The implementation without
+regimes goes from 23.2 KB to 20.2 KB, and with them is 23.5 KB (solc
+0.8.37, 200 runs). The tests run the random traces with regimes of the
+per-instance form (`test_regime_targets.py`) on the shared form against
+the reference, and check that only the orchestrator sets a regime, and
+only one of the file.
+
 ## Steps
 
 1. Plain monitor (no regimes, no versions): data contracts,
    implementation, factory, clones; `--shared-model`; tests against the
    reference on the random traces of the existing EVM tests; the
    measurement of the IW3IP disclosure request.
-2. Regimes: the regime tables move into the model (kind 13).
+2. Regimes: the regime tables move into the model (kind 16). Done (see
+   "Regimes").
 3. Versions: the definitions of all versions are already one list; the
    version tables (`idh`, the ranges, the transitional rules) move into
-   the model (kinds 14 and later).
+   the model (kinds 17 and later).
 4. Retire the per-instance form once the shared form covers the four
    variants (or keep it for small contracts, where it is simpler to
    deploy).

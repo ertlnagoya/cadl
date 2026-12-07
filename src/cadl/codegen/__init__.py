@@ -110,7 +110,7 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
     may take, by its estimate; the default is the limit of one transaction
     of EIP-7825 (2**24), None checks no gas.
     `shared` (Solidity, from cadl 0.3.55): the monitor of a contract without
-    regimes and versions has a shared model (data contracts, an
+    versions has a shared model (data contracts, an
     implementation and CadlNormsMonitorFactory, whose clones are the
     monitors of the instances; docs/design/solidity-shared-model.md); its
     entry has ``"shared": True``. Other contracts get the monitor per
@@ -185,9 +185,8 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
 
 def _shareable(sos: SoSDefinition, contract, versions: list) -> bool:
     """Whether the shared model covers the monitor of the contract (cadl
-    0.3.55: one without regimes and versions)."""
-    from .norms_ir import regime_data
-    return not versions and regime_data(sos, contract) is None
+    0.3.55: one without versions; with or without regimes)."""
+    return not versions
 
 
 def _solidity_parts(sos: SoSDefinition, contract, versions: list, split: str,

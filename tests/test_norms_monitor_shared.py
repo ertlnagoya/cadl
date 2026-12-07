@@ -6,6 +6,7 @@ monitor per instance."""
 
 from __future__ import annotations
 
+import json
 import random
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from cadl.codegen.norms_split import norm_groups, part_of, sos_with
 from cadl.codegen.solidity import norms_monitor_compiled as C
 from cadl.codegen.solidity.norms_monitor_sol import monitor_name
 from cadl.codegen.solidity.norms_monitor_shared import (
-    CHUNK, abi_encode, blob, chunks, generate_shared, model_of, records,
+    CHUNK, abi_encode, blob, chunks, generate_shared, model_of, records, shared_runtime,
 )
 from cadl.codegen.solidity.norms_monitor_sol import generate_norms_monitor_sol
 from cadl.parser import parse_file
@@ -35,6 +36,7 @@ def _evm_shared(sos, traces: list, tmp: Path, contract=None) -> tuple:
     refs = [S.reference(sos, lines) for lines in traces]
     text = generate_shared(sos, contract)
     compiled = S.compile_solidity(text, name, tmp)
+    assert compiled[f"Monitor.sol:{name}"]["runtime"] <= shared_runtime(text)
     _LAST_COMPILED[:] = list(compiled)
     data = sorted((k for k in compiled if k.startswith(f"Monitor.sol:{name}Data")),
                   key=lambda k: int(k.rsplit("Data", 1)[1]))
@@ -183,3 +185,56 @@ def test_cli_shared_model(tmp_path):
     plain = subprocess.run([sys.executable, "-m", "cadl.cli", "codegen", str(EXAMPLE), "-t", "solidity",
                             "-o", str(tmp_path / "plain")], capture_output=True, text=True)
     assert "CadlNormsMonitorFactory" not in (tmp_path / "plain" / "DeliverySlaNormsMonitor.sol").read_text()
+
+
+# === Regimes (A.7.1) ===============================================================
+
+def _shared_compiled(sos, c, tmp: Path) -> tuple:
+    name = monitor_name(c.id)
+    text = generate_shared(sos, c)
+    compiled = S.compile_solidity(text, name, tmp)
+    assert compiled[f"Monitor.sol:{name}"]["runtime"] <= shared_runtime(text)
+    data = sorted((k for k in compiled if k.startswith(f"Monitor.sol:{name}Data")),
+                  key=lambda k: int(k.rsplit("Data", 1)[1]))
+    return compiled, {"data": data, "factory": "Monitor.sol:CadlNormsMonitorFactory"}
+
+
+@needs_evm
+@pytest.mark.parametrize("which,seed", [("robot", 21), ("rich", 22)])
+def test_evm_regimes(which, seed, tmp_path, monkeypatch):
+    """The regimes in the model (kind 16): the random traces with regimes of
+    test_regime_targets.py give what the reference gives, as for the
+    monitor per instance; the contract is out of force in STORM."""
+    from cadl.codegen.norms_ir import unsupported_items
+    from cadl.codegen.solidity.norms_monitor_sol import solidity_ir
+    from tests.test_regime_targets import _check, _sos, _traces
+    _memoize_parser(monkeypatch)
+    sos, c, vocab = _sos(which)
+    rng = random.Random(seed)
+    traces = _traces(rng, vocab, _count(6), keep=lambda t: S.scalar_values(t) and S.six_decimals(t))
+    skip = {pos - 1 for key, pos, _, _ in unsupported_items(solidity_ir(sos, c)) if key == "guarantee"}
+    refs = [S.reference_regimes(sos, t, c.id, skip) for t in traces]
+    compiled, shared = _shared_compiled(sos, c, tmp_path)
+    runs = [S.sol_run_regimes(t, r.get("quantities", [])) for t, r in zip(traces, refs)]
+    raw = S.run_evm(compiled, f"Monitor.sol:{monitor_name(c.id)}", runs, tmp_path, ctor_args=2,
+                    shared=shared)
+    got = S.sol_results(raw, runs, [n.id for n in c.norms], skip)
+    assert _check(refs, got) == []
+
+
+@needs_evm
+def test_evm_regimes_orchestrator(tmp_path):
+    """Only the orchestrator (the caller of create when zero) sets the
+    regime, and only to a regime of the file."""
+    from tests.test_regime_targets import _sos
+    sos, c, _ = _sos("robot")
+    compiled, shared = _shared_compiled(sos, c, tmp_path)
+    good = S.sol_run_regimes([json.dumps({"t": 0, "bindings": {"i": 2}, "regime": "STORM"})], [])
+    other = json.loads(json.dumps(good))
+    other["steps"][0]["regime_as"] = 1
+    unknown = S.sol_run_regimes([json.dumps({"t": 0, "bindings": {"i": 2}, "regime": "FOG"})], [])
+    raw = S.run_evm(compiled, f"Monitor.sol:{monitor_name(c.id)}", [good, other, unknown],
+                    tmp_path, ctor_args=2, shared=shared)
+    assert "error" not in raw[0][0] and raw[0][0]["deadline"] == [False, 0]
+    assert "only the orchestrator" in raw[1][0]["error"]
+    assert "regime of the file" in raw[2][0]["error"]

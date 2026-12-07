@@ -9,7 +9,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - `cadl codegen -t solidity --shared-model`: the norms monitor of a
-  contract without regimes and versions is generated as a shared model
+  contract without versions is generated as a shared model
   (design: `docs/design/solidity-shared-model.md`). The model (nodes,
   terms, norms, rules, items, actors, lifecycle, temporal operators) is
   encoded as ABI records in data contracts `<Monitor>Data<k>` of at most
@@ -19,8 +19,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   state of its instance. The clone has the operations, events and
   verdicts of the per-instance monitor (the tests run the same traces and
   every norm group as a part against `cadl norms-eval`). The per-instance
-  form stays the default, and stays for contracts with regimes or
-  versions. `norms_monitors(..., shared=True)`, `generate(..., shared=True)`.
+  form stays the default, and stays for contracts with versions. `norms_monitors(..., shared=True)`, `generate(..., shared=True)`.
 - The shared form (`--shared-model`) compiles the contents and the terms
   that the interpreter does not need: every node that only reads values
   (literals, names, quantities, the request, NOT, AND, OR, comparisons,
@@ -43,6 +42,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   observations cost 2.8M gas instead of 4.9M, and a request (clone,
   `begin` and observations) 3.3M instead of 5.6M. An instance has at most
   2^32 observations.
+- The shared form (`--shared-model`) covers contracts with regimes (A.7.1):
+  the regimes are in the model (kind 16), `CadlNormsMonitorFactory.create(
+  reporter, orchestrator)` makes the clone, and the clone follows the
+  regime as the monitor per instance does (the clock stops while the
+  contract is not in force; only the orchestrator calls `setRegime`). The
+  contracts with versions still get the monitor per instance. To make room
+  below EIP-170, the shared form records an observation in
+  `CadlNormsItems` and copies the operators of a norm in `CadlNormsMulti`:
+  the implementation is at most 20.3 KB without regimes (23.2 KB before)
+  and 23.6 KB with them, plus 88 B per 32 node ids of compiled roots
+  (`shared_runtime`); a model above EIP-170 by this estimate is refused.
+  The IW3IP disclosure request costs 3.36M gas (3.34M before).
 - Solidity norms monitor: `cadl codegen -t solidity` estimates the gas of
   the creation of each monitor and refuses one above the gas limit of one
   transaction of EIP-7825 (2^24, from the Osaka fork), as it refuses one
