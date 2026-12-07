@@ -297,12 +297,16 @@ class TestRules:
                                deadline=bad)))
         assert with_rule(res.errors, "N-4")
 
-    @pytest.mark.parametrize("kind", ["permission", "power"])
-    def test_n4_deadline_only_obligation_prohibition(self, kind):
+    def test_n4_no_deadline_on_a_power(self):
         res = check(COUNTS_AS, norms(OBLIGATION, norm(
-            id="n", kind=kind, bearer="D", content="reassignment", deadline="5s",
+            id="n", kind="power", bearer="D", content="reassignment", deadline="5s",
             effects="{discharge: [ack]}")))
         assert any("cannot have a deadline" in e for e in with_rule(res.errors, "N-4"))
+
+    def test_n4_deadline_on_a_permission(self):
+        res = check(COUNTS_AS, norms(OBLIGATION, norm(
+            id="n", kind="permission", bearer="D", content="reassignment", deadline="5s")))
+        assert not with_rule(res.errors, "N-4")
 
     @pytest.mark.parametrize("kind", ["permission", "power"])
     def test_n4_on_violation_only_obligation_prohibition(self, kind):

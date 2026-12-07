@@ -6,6 +6,22 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Norms extension (Appendix F): a permission may have `deadline:` (N-4).
+  It becomes `discharged` at the first observation after its deadline,
+  measured from its activation without the time spent suspended; at
+  exactly the deadline it is still active. An amendment whose new
+  deadline is already exceeded discharges it, and `transform:` counts the
+  elapsed time against it. `cadl norms-eval`, the Python monitor
+  (`next_deadline`, `next_check`) and `cadl agents-run` implement it. At
+  the boundary (G.5) the flag of such a permission is false at a message
+  later than the deadline, also before an observation discharges it, and
+  a delegation from it is no longer valid then. The norms monitors of the
+  OPA and Solidity targets leave out a contract with such a permission and
+  say why. `cadl norms-check` translates it; a permission is checked only
+  for whether it can be activated, which the deadline does not change.
+
 ## [0.3.54] — 2026-12-04
 
 ### Fixed

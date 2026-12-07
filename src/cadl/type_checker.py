@@ -1067,8 +1067,9 @@ class TypeChecker:
                         f"the contract (N-3)", norm.loc,
                     )
 
-            # N-4: a deadline is a duration, and deadline and on_violation
-            # belong to obligations and prohibitions.
+            # N-4: a deadline is a duration; a deadline belongs to obligations,
+            # prohibitions and permissions, on_violation to obligations and
+            # prohibitions.
             if norm.invalid_deadline is not None:
                 self.result.add_error(
                     f"The {where} has deadline '{norm.invalid_deadline}', which is "
@@ -1076,7 +1077,8 @@ class TypeChecker:
                     norm.loc,
                 )
             if kind in ("permission", "power"):
-                if norm.deadline_ms is not None or norm.invalid_deadline is not None:
+                if kind == "power" and (norm.deadline_ms is not None
+                                        or norm.invalid_deadline is not None):
                     self.result.add_error(
                         f"The {where} is a {kind} and cannot have a deadline (N-4)",
                         norm.loc,
