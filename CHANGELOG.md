@@ -21,6 +21,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   every norm group as a part against `cadl norms-eval`). The per-instance
   form stays the default, and stays for contracts with regimes or
   versions. `norms_monitors(..., shared=True)`, `generate(..., shared=True)`.
+- The shared form (`--shared-model`) compiles the contents and the terms
+  that the interpreter does not need: every node that only reads values
+  (literals, names, quantities, the request, NOT, AND, OR, comparisons,
+  IN) becomes a Solidity function with its keys hashed at compile time,
+  in libraries `CadlNormsCompiled<k>`, and every event or message term
+  becomes a matcher with its patterns and actor declarations resolved at
+  compile time, in libraries `CadlNormsTerms<k>`. Temporal operators,
+  General contents and actor references with an index variable stay
+  interpreted. On the IW3IP disclosure request the observations of one
+  request cost 4.9M gas instead of 7.1M.
 - Solidity norms monitor: `cadl codegen -t solidity` estimates the gas of
   the creation of each monitor and refuses one above the gas limit of one
   transaction of EIP-7825 (2^24, from the Osaka fork), as it refuses one

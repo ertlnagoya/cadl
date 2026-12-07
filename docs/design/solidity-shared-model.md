@@ -135,7 +135,51 @@ and implementation; with the shared form a split is rarely needed.
 - Once: the data contracts (200 gas a byte of model) and the
   implementation.
 
-## Steps
+## Compiled contents and terms
+
+Measured on the IW3IP disclosure request, the observations of the shared
+form cost about the same as those of the monitor per instance: the gas
+is in the interpreter, not in the reads of the model. Of the 2.75M gas of
+the first observation, CadlNormsEval took 0.65M and CadlNormsValues
+0.19M: for every node, a read and a decoding of its record, and for
+every quantity a `string.concat` of its key, a keccak256 and a call of
+`binop`.
+
+So the shared form compiles what does not need the interpreter
+(`norms_monitor_compiled.py`):
+
+- **Contents.** A node that only reads values (a literal, a name, a
+  quantity `A.q` or `A[k].q`, a key of the request, NOT, AND, OR, a
+  comparison, IN) gets a Solidity function of its own, `n<id>`, with its
+  keys hashed at compile time and `binop` inside the library. The roots
+  of such subtrees are in libraries `CadlNormsCompiled<k>` (120 nodes at
+  most each, so that each stays well below EIP-170; a larger subtree
+  stays interpreted). `croot(id)`, a constant table, gives the library of
+  a root; `CadlNormsEval.ev` and `evalTruth` call it before reading the
+  node. The temporal operators, the values of a General content and the
+  actor references with an index variable stay interpreted, and so do
+  the operands they read (each operand that can be compiled is a root of
+  its own).
+- **Terms.** The event and message terms that `CadlNormsActs.occurs`
+  matches (a trigger, an `until:`, the content of a message norm) get a
+  function `t<j>` in libraries `CadlNormsTerms<k>` (30 terms each): the
+  name of the message hashed at compile time, the patterns of the sender
+  and the receiver with the declaration of their actor read at compile
+  time (only the index of the actual actor, and the binding of an index
+  variable, are read at run time). `ctroot(j)` gives the library.
+
+A compiled node or term gives what the interpreter gives: the same order
+of cases as `nameVal`, `memVal`, `andOr`, `inVals`, `binop`,
+`actorMatches` and `isMember`. AND and OR stop at a decisive left operand,
+which changes nothing since a compiled node only reads. The tests run
+the random traces with the contents and terms compiled, split into many
+libraries (3 nodes and 2 terms each), and not compiled at all, against
+`cadl norms-eval`.
+
+What is left of an observation is mostly the state of the instance: the
+history of the values (`record`, `makeKnown`), the records of the norms
+(`setSt`), the windows cleared at the end, and the commitment.
+
 
 1. Plain monitor (no regimes, no versions): data contracts,
    implementation, factory, clones; `--shared-model`; tests against the
