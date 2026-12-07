@@ -430,6 +430,10 @@ def build_ir(sos: SoSDefinition, contract: ContractDef) -> dict:
         eff = d.effects
         entry["effects"] = {k: ([by_id[name] for name in getattr(eff, k) if name in by_id]
                                 if eff else []) for k in EFFECT_KINDS}
+        # the period of the suspensions this power makes, in seconds (exact),
+        # or None (docs/design/suspend-period.md)
+        period = getattr(eff, "suspend_for_ms", None) if eff else None
+        entry["suspend_for"] = None if period is None else Fraction(period, 1000)
         norms.append(entry)
     if len(set(ids)) != len(ids):
         reasons.append("two norms have the same id")

@@ -155,6 +155,15 @@ def estimated_initcode(text: str) -> int:
     return int(1.08 * (base + 72 * statements + 1.3 * texts))
 
 
+def _suspend_for_lines(nd: dict) -> list[str]:
+    """The period of the suspensions of a power (effects.for), if any
+    (docs/design/suspend-period.md)."""
+    if nd.get("suspend_for") is None:
+        return []
+    return ["        d.hasSuspendFor = true;",
+            f"        d.suspendFor = {scaled(nd['suspend_for'], 'effects.for')};"]
+
+
 def monitor_name(contract_id: str) -> str:
     return f"{sanitize_id(contract_id)}NormsMonitor"
 
@@ -620,6 +629,7 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef) -> str
             norm_lines.append(f"        d.transition = {_s(nd['transition'])};")
         for kind in EFFECT_KINDS:
             norm_lines += [f"        d.{kind}.push({x});" for x in nd["effects"][kind]]
+        norm_lines += _suspend_for_lines(nd)
     rule_lines = []
     for r in ir["rules"]:
         when = -1 if r["error"] else term(r["when"])
@@ -1202,6 +1212,7 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
                 version_lines.append(f"        d.transition = {_s(nd['transition'])};")
             for kind in EFFECT_KINDS:
                 version_lines += [f"        d.{kind}.push({x});" for x in nd["effects"][kind]]
+            version_lines += _suspend_for_lines(nd)
             d = src[nd["id"]]
             how = d.on_amendment or "carry_over"
             if _ON_AMENDMENT.get(how, 0):

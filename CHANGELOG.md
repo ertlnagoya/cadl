@@ -6,6 +6,29 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Norms extension (Appendix F): a period for the suspension by a power,
+  `effects: {suspend: [review], for: 72h}` (design:
+  `docs/design/suspend-period.md`). The suspended norm becomes active
+  again when the period ends, as of that time, and its deadline goes on
+  with the time it had left; a power can still resume or discharge it
+  earlier. The period runs on the clock of the contract (it stops while
+  the contract is not in force, F.5), and an amendment that carries the
+  instance over keeps it. Supported by `cadl check`, `cadl norms-eval`
+  (also with regimes and versions), `cadl agents-run` and the norms
+  monitors of the Python, OPA and Solidity targets, whose
+  `next_deadline` / `next_check` include the deadline after the period.
+  `cadl norms-check` refuses a contract with a period, with an error that
+  names the power. Without `for:` nothing changes.
+
+### Changed
+
+- `cadl check`: a key of `effects:` other than `activate`, `suspend`,
+  `resume`, `discharge` and `for` is an error (N-5); it was ignored in
+  silence. Note that cadl 0.3.54 and earlier ignore `for:` in the same
+  way, and read a suspension with a period as one without.
+
 ## [0.3.54] — 2026-12-04
 
 ### Fixed

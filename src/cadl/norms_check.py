@@ -902,12 +902,28 @@ def _parse_assignments(items, what: str) -> dict:
     return out
 
 
+def _refuse_timed_suspensions(contract: ContractDef) -> None:
+    """The model has no clock for the period of a suspension (effects.for,
+    docs/design/suspend-period.md): such a contract is refused, not
+    translated as if the suspension had no period."""
+    timed = [d.id for d in contract.norms
+             if d.kind == "power" and d.effects is not None
+             and getattr(d.effects, "suspend_for_ms", None) is not None]
+    if timed:
+        raise NormsCheckError(
+            f"contract {contract.id}: the power(s) {', '.join(timed)} suspend norms for a "
+            f"period (effects.for); norms-check does not translate a suspension with a "
+            f"period. Check the contract with cadl norms-eval on traces, or check a copy "
+            f"without effects.for (whose suspensions then last until resumed)")
+
+
 class Translator:
     """The translation of one contract instance (F.12)."""
 
     def __init__(self, sos: SoSDefinition, contract: ContractDef, bindings: dict,
                  members: dict, step_ms: int | None, horizon: int | None,
                  domains: dict | None = None) -> None:
+        _refuse_timed_suspensions(contract)
         self.sos = sos
         self.contract = contract
         self.domain_patterns = dict(domains or {})     # pattern -> (lo, hi)
