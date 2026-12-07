@@ -93,7 +93,7 @@ _REGIME_EDITS = [
 
 # What the regime part adds to the runtime code of the monitor (bytes),
 # measured with solc 0.8.24 and 0.8.37 and rounded up.
-REGIMES_RUNTIME = 3300
+REGIMES_RUNTIME = 3100
 
 
 def _base(regimes: dict | None) -> str:
@@ -127,9 +127,10 @@ SOLC_CHECKED = ("0.8.24", "0.8.37")
 # they do not depend on the CADL contract (its model is data written by
 # the constructor). Measured with the versions above, the optimizer with 1
 # and with 200 runs, plus 3 %; tests/test_norms_monitor_targets.py checks
-# them against solc.
-RUNTIME_ESTIMATE = {"monitor": 17250, "CadlNormsValues": 7810, "CadlNormsEval": 11550,
-                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 12200,
+# them against solc. From cadl 0.3.55 settle and onViolation are in
+# CadlNormsActs (the monitor was 17 250 bytes, CadlNormsActs 12 200).
+RUNTIME_ESTIMATE = {"monitor": 16150, "CadlNormsValues": 7810, "CadlNormsEval": 11550,
+                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 15700,
                     "CadlNormsMulti": 16270}
 
 
@@ -1164,9 +1165,9 @@ def versions_chain(sos_list: list, contract_id: str) -> tuple:
 # What the versions part adds to the runtime code of the monitor (bytes),
 # and the runtime code of the libraries it changes or adds, measured with
 # solc 0.8.24 and 0.8.37, the optimizer with 1 and with 200 runs, plus 3 %.
-VERSIONS_RUNTIME = 3500
+VERSIONS_RUNTIME = 2400
 # and what the part for versions with regimes adds to that
-REGIMES_VERSIONS_RUNTIME = 3600
+REGIMES_VERSIONS_RUNTIME = 4750
 VERSIONS_LIBRARIES = {"CadlNormsItems": 2550, "CadlNormsVersions": 13700}
 
 

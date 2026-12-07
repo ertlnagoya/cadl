@@ -36,6 +36,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   observations, each part decides its norms as the monitor of the whole
   contract (`cadl.codegen.norms_split`; `norms_monitors(..., split=)`).
 
+### Changed
+
+- Solidity norms monitor: `settle` and `onViolation` moved from the
+  monitor contract into the library `CadlNormsActs`. The runtime code of
+  the monitor with versions and regimes is now about 22.6 KB at most
+  (23.9 KB before), 2.0 KB below EIP-170 (0.7 KB before); the estimates
+  of the runtime code are 16 150 bytes for the monitor (17 250 before)
+  and 15 700 for `CadlNormsActs` (12 200 before).
+
 ## [0.3.54] — 2026-12-04
 
 ### Fixed
