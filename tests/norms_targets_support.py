@@ -712,7 +712,12 @@ def sol_run_regimes(lines: list, quantities: list) -> dict:
 
 def run_evm(compiled: dict, monitor: str, runs: list, tmp: Path, ctor_args: int = 1,
             ids: bool = False, shared: dict | None = None) -> list:
-    libs = ["Monitor.sol:CadlNormsValues", "Monitor.sol:CadlNormsEval",
+    # the compiled contents and terms of a shared model (CadlNormsCompiled<k>,
+    # CadlNormsTerms<k>), read by CadlNormsEval and CadlNormsActs
+    comp = [c for kind in ("Compiled", "Terms")
+            for c in sorted((c for c in compiled if re.fullmatch(rf"Monitor\.sol:CadlNorms{kind}\d+", c)),
+                            key=lambda c: int(re.search(r"\d+$", c).group()))]
+    libs = ["Monitor.sol:CadlNormsValues", *comp, "Monitor.sol:CadlNormsEval",
             "Monitor.sol:CadlNormsWindows", "Monitor.sol:CadlNormsMulti",
             "Monitor.sol:CadlNormsItems", "Monitor.sol:CadlNormsActs"]
     if "Monitor.sol:CadlNormsVersions" in compiled:

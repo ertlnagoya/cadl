@@ -13,6 +13,7 @@ import pytest
 
 import tests.norms_targets_support as S
 from cadl.codegen.norms_split import norm_groups, part_of, sos_with
+from cadl.codegen.solidity import norms_monitor_compiled as C
 from cadl.codegen.solidity.norms_monitor_sol import monitor_name
 from cadl.codegen.solidity.norms_monitor_shared import (
     CHUNK, abi_encode, blob, chunks, generate_shared, model_of, records,
@@ -24,6 +25,7 @@ from tests.test_norms_monitor import _RICH, _ROBOT, EXAMPLE, RICH, _random_trace
 from tests.test_norms_monitor_targets import _ex_traces, _memoize_parser, _count, needs_evm
 
 
+_LAST_COMPILED: list = []  # the contracts of the last _evm_shared
 _RAW: list = []          # the raw results of the last _evm_shared, for the gas
 
 
@@ -33,6 +35,7 @@ def _evm_shared(sos, traces: list, tmp: Path, contract=None) -> tuple:
     refs = [S.reference(sos, lines) for lines in traces]
     text = generate_shared(sos, contract)
     compiled = S.compile_solidity(text, name, tmp)
+    _LAST_COMPILED[:] = list(compiled)
     data = sorted((k for k in compiled if k.startswith(f"Monitor.sol:{name}Data")),
                   key=lambda k: int(k.rsplit("Data", 1)[1]))
     runs = [S.sol_run(lines, r.get("quantities", [])) for lines, r in zip(traces, refs)]
@@ -90,6 +93,44 @@ def test_evm_random_traces(name, path, vocab, seed, tmp_path, monkeypatch):
     traces = [_random_trace(rng, vocab) for _ in range(_count(6))]
     refs, got = _evm_shared(sos, traces, tmp_path)
     assert S.compare(refs, got) == []
+
+
+@needs_evm
+@pytest.mark.parametrize("nodes,terms", [(3, 2), (0, 0)], ids=["many_libraries", "interpreted"])
+def test_evm_compiled_contents_in_libraries(nodes, terms, tmp_path, monkeypatch):
+    """The compiled contents and terms split into many libraries (3 nodes,
+    2 terms each), and none compiled (the interpreter alone), on the random
+    traces of the rich contract."""
+    _memoize_parser(monkeypatch)
+    monkeypatch.setattr(C, "NODES_PER_LIBRARY", nodes)
+    monkeypatch.setattr(C, "TERMS_PER_LIBRARY", terms)
+    sos = parse_file(RICH)
+    rng = random.Random(20261207)
+    traces = [_random_trace(rng, _RICH) for _ in range(_count(4))]
+    refs, got = _evm_shared(sos, traces, tmp_path)
+    assert S.compare(refs, got) == []
+    libs = [x for x in _LAST_COMPILED if "CadlNormsCompiled" in x or "CadlNormsTerms" in x]
+    assert (len(libs) > 4) if nodes else libs == []
+
+
+def test_compiled_roots_read_only_values():
+    """A compiled root and the nodes below it are literals, names, quantities,
+    the request, NOT, AND, OR, comparisons and IN; every other node is
+    interpreted, and every node of a compiled subtree has a function."""
+    sos = parse_file(RICH)
+    md = model_of(generate_norms_monitor_sol(sos, sos.contracts[0]))
+    text, nlibs = C.compiled(md)
+    below = {i for r in C.roots(md) for i in C._subtree(md, r)}
+    assert below and nlibs >= 1
+    for i, x in enumerate(md["nodes"]):
+        if i in below:
+            assert x[0] <= C.OP_IN and (x[0] not in (C.OP_SYM, C.OP_MEM) or x[5] in (C.I_NONE, C.I_LIT))
+            assert f"function n{i}(" in text
+        else:
+            assert f"function n{i}(" not in text
+    terms, _ = C.compiled_terms(md)
+    for j, t in enumerate(md["terms"]):
+        assert (f"function t{j}(" in terms) == (t[0] in (C.T_EVENT, C.T_MESSAGE))
 
 
 @needs_evm
