@@ -6,6 +6,22 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Solidity norms monitor: `cadl codegen -t solidity` estimates the gas of
+  the creation of each monitor and refuses one above the gas limit of one
+  transaction of EIP-7825 (2^24, from the Osaka fork), as it refuses one
+  above EIP-170 and EIP-3860 (`--creation-gas-limit GAS` sets another
+  limit, 0 none, for a network without EIP-7825). The estimate holds for
+  solc 0.8.24 to 0.8.37 with 1 to 200 optimizer runs: it is fitted to the
+  creation of 256 monitors (plain, regimes, versions, both) and is 1 to
+  9 % above the gas measured. For each monitor it prints the estimates of
+  the runtime code, the creation code and the creation gas against the
+  three limits, with the headroom of each. The richest test contract,
+  about 19.6M gas to create, is now refused by default.
+  `generate_norms_monitor_sol` checks the gas only when given
+  `creation_gas_limit`; `norms_monitors` checks 2^24 by default.
+
 ## [0.3.54] — 2026-12-04
 
 ### Fixed

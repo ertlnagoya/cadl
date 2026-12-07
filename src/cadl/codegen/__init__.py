@@ -20,7 +20,7 @@ AGENT_TARGETS = {"agent-rego", "agent-cedar"}
 
 
 def generate(sos: SoSDefinition, output_dir: Path, target: str = "python",
-             versions: list | None = None) -> None:
+             versions: list | None = None, creation_gas_limit: int | None = -1) -> None:
     """Generate runtime code from a CADL SoS definition.
 
     Args:
@@ -36,6 +36,8 @@ def generate(sos: SoSDefinition, output_dir: Path, target: str = "python",
             with them the norms monitors of the "opa" and "solidity"
             targets and the lifecycle code of "unity-csharp" follow the
             version in force that the caller names (from cadl 0.3.36).
+        creation_gas_limit: the gas that the creation of a Solidity norms
+            monitor may take (default 2**24, EIP-7825; None: no limit).
     """
     if target not in SUPPORTED_TARGETS:
         raise ValueError(f"Unsupported target: {target!r}. Choose from: {sorted(SUPPORTED_TARGETS)}")
@@ -60,7 +62,7 @@ def generate(sos: SoSDefinition, output_dir: Path, target: str = "python",
     # per contract (`norms_monitors`).
     from ..norms import norms_declared, temporal_items_omitted
     with temporal_items_omitted(norms_declared(sos)):
-        _generate_target(sos, output_dir, target, list(versions or []))
+        _generate_target(sos, output_dir, target, list(versions or []), creation_gas_limit)
 
 
 def omitted_temporal_items(sos: SoSDefinition) -> list[tuple[str, str, str]]:
@@ -76,7 +78,8 @@ def omitted_temporal_items(sos: SoSDefinition) -> list[tuple[str, str, str]]:
     ]
 
 
-def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None) -> list[dict]:
+def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None,
+                   creation_gas_limit: int | None = -1) -> list[dict]:
     """The norms monitors that the OPA or Solidity target generates for a
     file that declares norms 0.1 (Appendix F, F.5; Appendix D), one entry
     per contract: ``{"contract", "file", "text", "reasons", "left_out"}``.
@@ -85,11 +88,18 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
     not have in force follows the current regime (A.7.1, F.5); ``left_out`` lists the (key, position, text, reason) of the
     items the monitor leaves out. An empty list for other files and
     targets. With `versions` (the other versions of a run, K.11) each
-    monitor follows the version in force."""
+    monitor follows the version in force.
+
+    `creation_gas_limit` (Solidity, from cadl 0.3.55): the gas that the
+    creation of a monitor may take, by its estimate; the default is the
+    limit of one transaction of EIP-7825 (2**24), None checks no gas."""
     from ..norms import norms_declared
     from .norms_ir import NormsTargetUnsupported, check_versions, unsupported_items
     if target not in ("opa", "solidity") or not norms_declared(sos):
         return []
+    if creation_gas_limit == -1:
+        from .solidity.norms_monitor_sol import CREATION_GAS_LIMIT
+        creation_gas_limit = CREATION_GAS_LIMIT
     versions = list(versions or [])
     if target == "opa":
         from .opa.norms_monitor_rego import generate_norms_monitor_rego as gen
@@ -100,13 +110,17 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
             def gen(sos, contract):
                 return generate_norms_monitor_rego_versions(sos, contract, versions)
     else:
-        from .solidity.norms_monitor_sol import generate_norms_monitor_sol as gen
+        from .solidity.norms_monitor_sol import generate_norms_monitor_sol
         from .solidity.norms_monitor_sol import monitor_name, solidity_ir as ir_of
+
+        def gen(sos, contract):
+            return generate_norms_monitor_sol(sos, contract, creation_gas_limit)
         if versions:
             from .solidity.norms_monitor_sol import generate_norms_monitor_sol_versions
 
             def gen(sos, contract):
-                return generate_norms_monitor_sol_versions(sos, contract, versions)
+                return generate_norms_monitor_sol_versions(sos, contract, versions,
+                                                           creation_gas_limit)
 
         def monitor_filename(contract_id: str) -> str:
             return f"{monitor_name(contract_id)}.sol"
@@ -129,7 +143,8 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
 
 
 def _generate_target(sos: SoSDefinition, output_dir: Path, target: str,
-                     versions: list | None = None) -> None:
+                     versions: list | None = None,
+                     creation_gas_limit: int | None = -1) -> None:
     versions = list(versions or [])
     if versions and target not in ("solidity", "opa", "unity-csharp"):
         raise ValueError(f"target {target!r} does not take the other versions of a run "
@@ -139,7 +154,7 @@ def _generate_target(sos: SoSDefinition, output_dir: Path, target: str,
         _generate_python(sos, output_dir)
     elif target == "solidity":
         from .solidity import generate_solidity
-        monitors = norms_monitors(sos, target, versions)
+        monitors = norms_monitors(sos, target, versions, creation_gas_limit)
         generate_solidity(sos, output_dir)
         _write_monitors(output_dir, monitors)
     elif target == "opa":

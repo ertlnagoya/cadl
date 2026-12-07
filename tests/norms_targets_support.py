@@ -728,6 +728,12 @@ def run_evm(compiled: dict, monitor: str, runs: list, tmp: Path, ctor_args: int 
     return json.loads((tmp / "out.json").read_text(encoding="utf-8"))
 
 
+def deployment(tmp: Path) -> dict:
+    """{"gas", "initcode"} of the creation of the monitor of the last
+    `run_evm` in `tmp`."""
+    return json.loads((tmp / "out.json.deploy.json").read_text(encoding="utf-8"))
+
+
 def sol_snapshot(r: dict, ids: list, skip: set) -> dict:
     if "error" in r:
         return {"error": r["error"]}
@@ -777,3 +783,4 @@ def sol_results(raw: list, runs: list, ids: list, skip: set = frozenset()) -> li
         else:
             out.append({"steps": snaps, "finish": None})
     return out
+

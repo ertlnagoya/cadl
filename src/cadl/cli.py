@@ -54,6 +54,12 @@ def main(argv: list[str] | None = None) -> int:
                                   "monitors of the opa and solidity targets and the code of "
                                   "unity-csharp then follow the version in force that the caller "
                                   "names; may be repeated")
+    codegen_cmd.add_argument("--creation-gas-limit", dest="creation_gas_limit", type=int,
+                             default=2 ** 24, metavar="GAS",
+                             help="solidity: the gas that the creation of a norms monitor may "
+                                  "take, by its estimate (default 16777216, the limit of one "
+                                  "transaction of EIP-7825 from the Osaka fork; 0: no limit, for "
+                                  "a network without it)")
 
     # agents-decide command
     decide_cmd = subparsers.add_parser(
@@ -1032,7 +1038,9 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
             return 1
         versions.append(vs)
     try:
-        monitors = {m["contract"]: m for m in norms_monitors(sos, target, versions)}
+        gas_limit = args.creation_gas_limit or None
+        listed = norms_monitors(sos, target, versions, gas_limit)
+        monitors = {m["contract"]: m for m in listed}
     except Exception as e:
         print(f"Code generation error: {e}", file=sys.stderr)
         return 1
@@ -1051,7 +1059,7 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
                   f"operator (norms 0.1) and is not generated (no norms monitor of the "
                   f"{target} target monitors it; the python target does): {text}",
                   file=sys.stderr)
-    for m in monitors.values():
+    for m in listed:
         if m["text"] is None:
             print(f"  [WARNING]: contract '{m['contract']}': no norms monitor is generated "
                   f"for the {target} target, so its norms, counts-as rules and items are "
@@ -1061,7 +1069,8 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
             print(f"  [WARNING]: {key} item {pos} of contract '{m['contract']}' is not "
                   f"monitored by {m['file']} ({reason}): {text}", file=sys.stderr)
     try:
-        generate(sos, output_dir, target=target, versions=versions)
+        generate(sos, output_dir, target=target, versions=versions,
+                 creation_gas_limit=gas_limit)
     except Exception as e:
         print(f"Code generation error: {e}", file=sys.stderr)
         return 1
@@ -1078,11 +1087,15 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
             print(f"  Norms monitor: norms_monitor.py "
                   f"({sum(len(c.norms) for c in sos.contracts)} norm(s), "
                   f"{sum(len(c.counts_as) for c in sos.contracts)} counts-as rule(s))")
-    for m in monitors.values():
-        if m["text"] is not None:
-            c = next(c for c in sos.contracts if c.id == m["contract"])
-            print(f"  Norms monitor: {m['file']} ({len(c.norms)} norm(s), "
-                  f"{len(c.counts_as)} counts-as rule(s))")
+    for m in listed:
+        if m["text"] is None:
+            continue
+        c = next(c for c in sos.contracts if c.id == m["contract"])
+        print(f"  Norms monitor: {m['file']} ({len(c.norms)} norm(s), "
+              f"{len(c.counts_as)} counts-as rule(s))")
+        if target == "solidity":
+            from .codegen.solidity.norms_monitor_sol import size_report
+            print(f"    {size_report(m['text'])}")
     return 0
 
 

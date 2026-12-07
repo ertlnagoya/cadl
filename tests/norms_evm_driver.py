@@ -19,6 +19,8 @@ arguments of the constructor (1, or 2 for the monitor of a contract that a
 regime does not have in force or that follows versions: reporter and
 orchestrator); "ids": true to read normIds() after each step (the monitor
 with versions changes its norms).
+OUT.json.deploy.json: {"gas": the gas of the creation of the monitor,
+"initcode": its length with the constructor arguments}.
 OUT.json: per run, per step: {"error": text} for a reverted call, or
 {"verdicts": [states, verdicts, assumptions, guarantees], "logs": [...]}.
 """
@@ -58,6 +60,7 @@ class Chain:
         receipt = self.t.get_transaction_receipt(tx)
         if not receipt["contract_address"] or receipt.get("status") == 0:
             raise RuntimeError("deployment failed")
+        self.gas = receipt["gas_used"]
         return receipt["contract_address"]
 
 
@@ -104,6 +107,10 @@ def main() -> int:
     code += encode(["address"] * nargs, ["0x" + "00" * 20] * nargs).hex()
     # one deployment; each run starts from a snapshot of the chain taken after it
     address = chain.deploy(code)
+    # the gas of the creation of the monitor, and the length of its creation
+    # code with the constructor arguments, beside OUT.json
+    with open(sys.argv[2] + ".deploy.json", "w", encoding="utf-8") as f:
+        json.dump({"gas": chain.gas, "initcode": len(code) // 2}, f)
     t = chain.t
     fresh = t.take_snapshot()
     for run in job["runs"]:

@@ -46,7 +46,7 @@ from typing import Any
 from ...ast_nodes import ContractDef, SoSDefinition
 from ..emitter import sanitize_id
 from ..norms_ir import (
-    EFFECT_KINDS, NormsTargetUnsupported, apply_limits, build_ir, check_contract_id,
+    EFFECT_KINDS, MonitorTooLarge, NormsTargetUnsupported, apply_limits, build_ir, check_contract_id,
 )
 
 BASE = Path(__file__).with_name("norms_monitor_base.sol")
@@ -118,6 +118,9 @@ INITCODE_LIMIT = 49152
 # EIP-170: the runtime code of a contract (and of each library) is at most
 # 24576 bytes.
 RUNTIME_LIMIT = 24576
+# EIP-7825 (from the Osaka fork): the gas limit of one transaction is at
+# most 2**24, so a contract whose creation needs more cannot be deployed.
+CREATION_GAS_LIMIT = 2 ** 24
 # The solc versions the generated file has been compiled and run with.
 SOLC_CHECKED = ("0.8.24", "0.8.37")
 # Upper estimates of the runtime code of the contract and the libraries:
@@ -163,6 +166,133 @@ def _too_large(size: int) -> str:
             f"200 optimizer runs), above the limit of {INITCODE_LIMIT} bytes of EIP-3860; "
             f"split the norms of the contract into two contracts, or monitor it with the "
             f"python target")
+
+
+def _kind(text: str) -> str:
+    """The base of the generated monitor: plain, regimes, versions or
+    regimes+versions."""
+    if " is CadlNormsMonitorRegimesVersions {" in text:
+        return "regimes+versions"
+    if " is CadlNormsMonitorVersions {" in text:
+        return "versions"
+    if " is CadlNormsMonitorRegimes {" in text:
+        return "regimes"
+    return "plain"
+
+
+def runtime_estimate(text: str) -> dict:
+    """Upper estimates of the runtime code (bytes) of the monitor and of
+    each library it is linked with, for solc 0.8.24 to 0.8.37 with 1 to 200
+    optimizer runs. They do not depend on the norms of the contract."""
+    kind = _kind(text)
+    estimate = dict(RUNTIME_ESTIMATE)
+    if kind == "regimes":
+        estimate["monitor"] += REGIMES_RUNTIME
+    elif kind in ("versions", "regimes+versions"):
+        estimate["monitor"] += VERSIONS_RUNTIME + (
+            REGIMES_VERSIONS_RUNTIME if kind == "regimes+versions" else 0)
+        estimate.update(VERSIONS_LIBRARIES)
+    return estimate
+
+
+def check_limits(text: str, creation_gas_limit: int | None = None) -> None:
+    """Raise `MonitorTooLarge` when an estimate of the generated monitor is
+    above a limit: the runtime code of the monitor or a library (EIP-170),
+    the creation code (EIP-3860), or, when `creation_gas_limit` is given,
+    the gas of its creation (CREATION_GAS_LIMIT: EIP-7825)."""
+    big = {k: v for k, v in runtime_estimate(text).items() if v > RUNTIME_LIMIT}
+    if big:
+        raise MonitorTooLarge([
+            f"the runtime code of {', '.join(big)} is estimated above the limit of "
+            f"{RUNTIME_LIMIT} bytes of EIP-170"])
+    size = estimated_initcode(text)
+    if size > INITCODE_LIMIT:
+        raise MonitorTooLarge([_too_large(size)])
+    if creation_gas_limit is None:
+        return
+    gas = estimated_creation_gas(text)
+    if gas > creation_gas_limit:
+        what = ("of one transaction of EIP-7825 (from the Osaka fork)"
+                if creation_gas_limit == CREATION_GAS_LIMIT else "given")
+        raise MonitorTooLarge([
+            f"the creation of the monitor is estimated at {gas} gas (an upper estimate for "
+            f"solc {SOLC_CHECKED[0]} to {SOLC_CHECKED[1]} with 1 to 200 optimizer runs), "
+            f"above the limit of {creation_gas_limit} gas {what}; split the norms of the "
+            f"contract, or monitor it with the python target"])
+
+
+def size_report(text: str) -> str:
+    """One line on the estimates of the monitor against the limits of the
+    EVM, with the headroom of each."""
+    rt = runtime_estimate(text)["monitor"]
+    init = estimated_initcode(text)
+    gas = estimated_creation_gas(text)
+    return (f"estimates: runtime code {rt} B of {RUNTIME_LIMIT} (EIP-170, headroom "
+            f"{RUNTIME_LIMIT - rt} B); creation code {init} B of {INITCODE_LIMIT} (EIP-3860, "
+            f"headroom {INITCODE_LIMIT - init} B); creation {gas / 1e6:.2f}M gas of "
+            f"{CREATION_GAS_LIMIT / 1e6:.2f}M (EIP-7825, headroom "
+            f"{(CREATION_GAS_LIMIT - gas) / 1e6:.2f}M)")
+
+
+# The gas that the constructor of a monitor spends (cadl 0.3.55): a
+# constant by the base of the monitor, a part per statement by its kind, and
+# a part per literal that it writes to storage (a number other than 0, true,
+# a text of fewer than 32 bytes). Fitted with non-negative least squares to
+# the creation of 256 monitors (the examples, the test files and the IW3IP
+# study files, plain, with regimes and with versions; solc 0.8.24 and 0.8.37
+# with 1 and 200 runs; Hardhat, Prague) and multiplied by _CTOR_MARGIN, which
+# keeps it above each of them.
+_CTOR_GAS = {
+    # a constant by the base of the monitor
+    "plain": 89108, "regimes": 0, "versions": 0, "regimes+versions": 0,
+    # by statement
+    "node": 21117, "pat": 31247, "actor": 2676, "norm": 105420, "term": 40329, "termv": 0,
+    "version": 92001, "regime": 96509, "item": 23669, "other": 0,
+    # by literal written: a number other than 0 or true, a text of 1 to 31
+    # bytes, a storage slot of a longer text
+    "nz": 21807, "short": 10345, "longslots": 23604,
+}
+_CTOR_MARGIN = 1.09
+_CTOR_KINDS = (("node", "_node("), ("pat", "_pat("), ("actor", "_actor("), ("norm", "d = _norm("),
+               ("term", "_term("), ("termv", "tm = _term("), ("version", "_version"),
+               ("regime", "_regime"), ("item", "_item("))
+_CTOR_TOKEN = re.compile(r'hex"([0-9a-f]*)"|\b(true)\b|(?<![\w.])(-?\d+)\b')
+
+
+def _ctor_features(text: str) -> dict:
+    """What the constructor of a generated monitor writes: its statements
+    by kind, the literals other than 0, false and "" (nz, short), and the
+    slots of the texts of 32 bytes or more (one for the length and one per
+    32 bytes)."""
+    ctor = text.rsplit("    constructor(address reporter_", 1)[1]
+    st = [line.strip() for line in ctor.splitlines() if line.strip().endswith(";")]
+    out = {k: sum(1 for x in st if x.startswith(p)) for k, p in _CTOR_KINDS}
+    out["other"] = len(st) - sum(out.values())
+    out["nz"] = out["short"] = out["longslots"] = 0
+    for x in st:
+        body = x.split("(", 1)[1] if "(" in x else x.split("=", 1)[-1]
+        for h, b, n in _CTOR_TOKEN.findall(body):
+            if h:
+                size = len(h) // 2
+                if 0 < size < 32:
+                    out["short"] += 1
+                elif size:
+                    out["longslots"] += 1 + -(-size // 32)
+            elif b or (n and int(n) != 0):
+                out["nz"] += 1
+    return out
+
+
+def estimated_creation_gas(text: str) -> int:
+    """An upper estimate of the gas of the creation of the generated monitor
+    (solc 0.8.24 to 0.8.37, 1 to 200 optimizer runs): the transaction and
+    its calldata (the creation code), the code deposit (200 gas a byte of
+    the runtime code) and the constructor, which writes the model of the
+    contract to storage."""
+    init = estimated_initcode(text)
+    runtime = runtime_estimate(text)["monitor"]
+    ctor = _CTOR_GAS[_kind(text)] + sum(_CTOR_GAS[k] * v for k, v in _ctor_features(text).items())
+    return int(53000 + 16 * init + 2 * (-(-init // 32)) + 200 * runtime + _CTOR_MARGIN * ctor)
 
 
 def monitor_name(contract_id: str) -> str:
@@ -549,9 +679,13 @@ def _header(name: str, regimes: dict | None) -> list[str]:
             "            CadlNormsMonitorRegimes(reporter_, orchestrator_) {"]
 
 
-def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef) -> str:
+def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef,
+                               creation_gas_limit: int | None = None) -> str:
     """The Solidity text of the monitor of one contract. Raises
-    `NormsTargetUnsupported` for a contract that cannot be monitored."""
+    `NormsTargetUnsupported` for a contract that cannot be monitored, and
+    `MonitorTooLarge` for one above a limit of the EVM (EIP-170, EIP-3860,
+    and the gas of its creation when `creation_gas_limit` is given, as
+    `norms_monitors` gives CREATION_GAS_LIMIT)."""
     check_contract_id(contract.id)
     from ..norms_ir import regime_data
     regimes = regime_data(sos, contract)
@@ -680,17 +814,7 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef) -> str
         "",
     ]
     text = "\n".join(lines)
-    estimate = dict(RUNTIME_ESTIMATE)
-    if regimes is not None:
-        estimate["monitor"] += REGIMES_RUNTIME
-    big = {k: v for k, v in estimate.items() if v > RUNTIME_LIMIT}
-    if big:
-        raise NormsTargetUnsupported([
-            f"the runtime code of {', '.join(big)} is estimated above the limit of "
-            f"{RUNTIME_LIMIT} bytes of EIP-170"])
-    size = estimated_initcode(text)
-    if size > INITCODE_LIMIT:
-        raise NormsTargetUnsupported([_too_large(size)])
+    check_limits(text, creation_gas_limit)
     return text
 
 
@@ -1044,11 +1168,13 @@ VERSIONS_LIBRARIES = {"CadlNormsItems": 2550, "CadlNormsVersions": 13700}
 
 
 def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDef,
-                                        versions: list) -> str:
+                                        versions: list,
+                                        creation_gas_limit: int | None = None) -> str:
     """The Solidity monitor of one contract that follows the versions of a
     run (Appendix K, K.11): `sos` and `versions` (parsed files) are the
     versions; they form one sequence by previous:. The orchestrator sets the
-    version in force with setVersion."""
+    version in force with setVersion. `creation_gas_limit`: as for
+    `generate_norms_monitor_sol`."""
     check_contract_id(contract.id)
     chain, contracts = versions_chain([sos, *versions], contract.id)
     names = chain.names()
@@ -1265,15 +1391,5 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
         "",
     ]
     text = "\n".join(lines)
-    estimate = dict(RUNTIME_ESTIMATE)
-    estimate["monitor"] += VERSIONS_RUNTIME + (REGIMES_VERSIONS_RUNTIME if regimes else 0)
-    estimate.update(VERSIONS_LIBRARIES)
-    big = {k: v for k, v in estimate.items() if v > RUNTIME_LIMIT}
-    if big:
-        raise NormsTargetUnsupported([
-            f"the runtime code of {', '.join(big)} is estimated above the limit of "
-            f"{RUNTIME_LIMIT} bytes of EIP-170"])
-    size = estimated_initcode(text)
-    if size > INITCODE_LIMIT:
-        raise NormsTargetUnsupported([_too_large(size)])
+    check_limits(text, creation_gas_limit)
     return text

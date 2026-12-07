@@ -634,6 +634,66 @@ def test_every_solidity_monitor_compiles_within_the_size_limit(tmp_path):
     assert seen >= 6
 
 
+def test_the_creation_gas_is_checked_against_eip_7825():
+    """cadl 0.3.55: a monitor whose creation is estimated above the gas of
+    one transaction of EIP-7825 (2**24, from Osaka) is refused as too
+    large by `norms_monitors`; the generator checks a limit only when
+    given one, and `creation_gas_limit=None` checks none."""
+    from cadl.codegen.norms_ir import MonitorTooLarge
+    import cadl.codegen.solidity.norms_monitor_sol as M
+    sos = parse_file(EXAMPLE)
+    text = generate_norms_monitor_sol(sos, sos.contracts[0])
+    gas = M.estimated_creation_gas(text)
+    assert 3_000_000 < gas < M.CREATION_GAS_LIMIT == 2 ** 24
+    with pytest.raises(MonitorTooLarge, match="gas given"):
+        generate_norms_monitor_sol(sos, sos.contracts[0], creation_gas_limit=gas - 1)
+    rich = parse_file(RICH)
+    assert M.estimated_creation_gas(generate_norms_monitor_sol(rich, rich.contracts[0])) \
+        > M.CREATION_GAS_LIMIT                       # about 19.6M gas measured
+    with pytest.raises(MonitorTooLarge, match="EIP-7825"):
+        generate_norms_monitor_sol(rich, rich.contracts[0],
+                                   creation_gas_limit=M.CREATION_GAS_LIMIT)
+    [refused] = norms_monitors(rich, "solidity")
+    assert refused["text"] is None and "EIP-7825" in refused["reasons"][0]
+    [whole] = norms_monitors(rich, "solidity", creation_gas_limit=None)
+    assert whole["text"] is not None and "part" not in whole
+
+
+def test_the_report_gives_the_headroom_of_each_limit():
+    from cadl.codegen.solidity.norms_monitor_sol import (
+        RUNTIME_LIMIT, estimated_initcode, runtime_estimate, size_report,
+    )
+    sos = parse_file(EXAMPLE)
+    text = generate_norms_monitor_sol(sos, sos.contracts[0])
+    line = size_report(text)
+    rt = runtime_estimate(text)["monitor"]
+    assert f"runtime code {rt} B of {RUNTIME_LIMIT} (EIP-170, headroom {RUNTIME_LIMIT - rt} B)" in line
+    assert f"creation code {estimated_initcode(text)} B of 49152" in line
+    assert "of 16.78M (EIP-7825, headroom" in line
+
+
+@needs_evm
+@pytest.mark.parametrize("runs", [1, 200])
+def test_evm_creation_gas_is_below_the_estimate(runs, tmp_path):
+    """The gas of the creation of a monitor (plain, with regimes, with
+    versions) is below `estimated_creation_gas`, with 1 and 200 runs."""
+    from cadl.codegen.solidity.norms_monitor_sol import estimated_creation_gas
+    v1, v2 = EXAMPLES / "amendment_norms_v1.cadl", EXAMPLES / "amendment_norms_v2.cadl"
+    cases = [(parse_file(EXAMPLE), []), (parse_file(RICH), []),
+             (parse_file(v2), [parse_file(v1)])]
+    for k, (sos, versions) in enumerate(cases):
+        for m in norms_monitors(sos, "solidity", versions, creation_gas_limit=None):
+            if m["text"] is None:
+                continue
+            name = m["file"][:-4]
+            compiled = S.compile_solidity(m["text"], name, tmp_path / f"c{k}", runs=runs)
+            nargs = 2 if " is CadlNormsMonitorVersions {" in m["text"] else 1
+            S.run_evm(compiled, f"Monitor.sol:{name}", [], tmp_path / f"e{k}", ctor_args=nargs)
+            gas = S.deployment(tmp_path / f"e{k}")["gas"]
+            assert gas <= estimated_creation_gas(m["text"]), (k, name, gas)
+            assert gas >= 0.7 * estimated_creation_gas(m["text"]), (k, name, gas)
+
+
 def test_the_size_refusal_names_the_runs_and_the_ways_out():
     from cadl.codegen.solidity.norms_monitor_sol import _too_large
     text = _too_large(53234)
@@ -1679,3 +1739,23 @@ def test_runtime_estimate_is_above_solc(tmp_path):
             short = name.split(":")[1]
             key = "monitor" if short == "CNormsMonitor" else short
             assert c["runtime"] <= RUNTIME_ESTIMATE[key] <= RUNTIME_LIMIT, (runs, short)
+
+
+@needs_solc
+def test_runtime_estimate_of_a_monitor_with_versions_is_above_solc(tmp_path):
+    """As above for the monitor with versions and its libraries
+    (`runtime_estimate`, cadl 0.3.55)."""
+    from cadl.codegen.solidity.norms_monitor_sol import RUNTIME_LIMIT, runtime_estimate
+    v1, v2 = EXAMPLES / "amendment_norms_v1.cadl", EXAMPLES / "amendment_norms_v2.cadl"
+    [m] = norms_monitors(parse_file(v2), "solidity", [parse_file(v1)])
+    assert m["text"] is not None, m["reasons"]
+    estimate = runtime_estimate(m["text"])
+    for runs in (1, 200):
+        compiled = S.compile_solidity(m["text"], m["file"], tmp_path / str(runs), runs=runs)
+        for name, c in compiled.items():
+            if not c["bin"]:
+                continue
+            short = name.split(":")[1]
+            key = "monitor" if short.endswith("NormsMonitor") else short
+            assert c["runtime"] <= estimate[key] <= RUNTIME_LIMIT, (runs, short)
+
