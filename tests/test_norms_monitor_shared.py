@@ -238,3 +238,41 @@ def test_evm_regimes_orchestrator(tmp_path):
     assert "error" not in raw[0][0] and raw[0][0]["deadline"] == [False, 0]
     assert "only the orchestrator" in raw[1][0]["error"]
     assert "regime of the file" in raw[2][0]["error"]
+
+
+def _chains(raw: list) -> list:
+    return [[[x.hex() if isinstance(x, bytes) else x for x in vals]
+             for r in results for name, vals in r.get("logs", []) if name == "Commitment"]
+            for results in raw]
+
+
+@needs_evm
+@pytest.mark.parametrize("regimes", [False, True], ids=["plain", "regimes"])
+def test_evm_same_commitments_as_per_instance(regimes, tmp_path, monkeypatch):
+    """The shared form keeps the state of an instance in fewer words (the
+    states of the norms packed, times not written until they are not
+    zero, `before` of a norm closed by the end not written, an observation
+    in one word), but its state hash is the one of the monitor per
+    instance: the same calls give the same chain of commitments."""
+    _memoize_parser(monkeypatch)
+    if regimes:
+        from tests.test_regime_targets import _sos, _traces
+        sos, c, vocab = _sos("rich")
+        rng = random.Random(23)
+        traces = _traces(rng, vocab, _count(4), keep=lambda t: S.scalar_values(t) and S.six_decimals(t))
+        runs = [S.sol_run_regimes(t, []) for t in traces]
+    else:
+        sos = parse_file(RICH)
+        c = sos.contracts[0]
+        rng = random.Random(20261210)
+        runs = [S.sol_run(_random_trace(rng, _RICH), []) for _ in range(_count(4))]
+    name = monitor_name(c.id)
+    nargs = 2 if regimes else 1
+    per = S.compile_solidity(generate_norms_monitor_sol(sos, c), name, tmp_path / "per")
+    a = S.run_evm(per, f"Monitor.sol:{name}", runs, tmp_path / "per", ctor_args=nargs)
+    compiled, shared = _shared_compiled(sos, c, tmp_path / "shared")
+    b = S.run_evm(compiled, f"Monitor.sol:{name}", runs, tmp_path / "shared", ctor_args=nargs,
+                  shared=shared)
+    ca, cb = _chains(a), _chains(b)
+    assert sum(len(x) for x in ca) > 10
+    assert ca == cb

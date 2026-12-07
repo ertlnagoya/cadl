@@ -472,6 +472,14 @@ function mnorm(EvalData storage data, uint256 i) view returns (NormDef memory) {
     return abi.decode(mrec(data, 3, i), (NormDef));
 }
 
+/// The id of a norm: the first field of its record, without the decoder of
+/// the whole record.
+struct NormId { string id; }
+
+function mnormId(EvalData storage data, uint256 i) view returns (string memory) {
+    return abi.decode(mrec(data, 3, i), (NormId)).id;
+}
+
 function mtemporal(EvalData storage data, uint256 i) view returns (Temporal memory) {
     return abi.decode(mread(data, MB_TEMPORAL + 192 * i, 192), (Temporal));
 }
@@ -765,6 +773,7 @@ def _status(t: str) -> str:
             NormRec memory r;
             if (b >> 8 & 1 == 1) { r.act = m.recs[i].act; r.from = m.recs[i].from; r.before = m.recs[i].before; }
             if (b >> 9 & 1 == 1) { r.activatedAt = m.recs[i].activatedAt; r.since = m.recs[i].since; }
+            if (b >> 10 & 1 == 1) r.before = int96(nbefore(m, i, b));
             h = keccak256(abi.encode(h, b & 7, b >> 3 & 3, true, r.activatedAt, r.act,
                                      b >> 7 & 1 == 1, r.since, r.before, r.from));""")
     t = _one(t, """            NormRec storage r = m.recs[i];
@@ -801,13 +810,17 @@ def _words(t: str) -> str:
 _SET_ST = """/// The bits of norm i in Monitor.sw: its state (bits 0 to 2), verdict (3
 /// and 4), whether it has a `from` (5), hasAt (6), hasSince (7), and
 /// whether its record has words written: act, from and before (8),
-/// activatedAt and since (9). A word not written is zero.
+/// activatedAt and since (9), and whether the end of the instance closed
+/// it while it was active (10). A word not written is zero.
 function nget(Monitor storage m, uint256 i) view returns (uint256) {
     return m.sw[i >> 4] >> ((i & 15) << 4) & 0xffff;
 }
 
-function nbefore(Monitor storage m, uint256 i, uint256 b) view returns (int256) {
-    return b >> 8 & 1 == 1 ? int256(m.recs[i].before) : int256(0);
+function nbefore(Monitor storage m, uint256 i, uint256 b) view returns (int256 x) {
+    x = b >> 8 & 1 == 1 ? int256(m.recs[i].before) : int256(0);
+    // closed by the end: active until the time of the last observation,
+    // at which the instance was settled (not written: a word each)
+    if (b >> 10 & 1 == 1) x += otime(m.data, m.observations - 1) - nsince(m, i, b);
 }
 
 function nsince(Monitor storage m, uint256 i, uint256 b) view returns (int256) {
@@ -818,8 +831,12 @@ function setSt(Monitor storage m, uint256 i, uint8 st, uint256 n, int256 t) {
     NormRec storage r = m.recs[i];
     uint256 b = nget(m, i);
     if (b & 7 == ACTIVE && b >> 7 & 1 == 1) {
-        r.before = int96(nbefore(m, i, b) + (t - nsince(m, i, b)));
-        b |= 1 << 8;
+        if (m.ended) {
+            b |= 1 << 10;      // settle: t is the time of the last observation (see nbefore)
+        } else {
+            r.before = int96(nbefore(m, i, b) + (t - nsince(m, i, b)));
+            b |= 1 << 8;
+        }
     }
     b = b & ~uint256(7) | st;
     if (st == ACTIVE) {
@@ -1022,9 +1039,7 @@ _REGIMES = r"""    // ==========================================================
         (uint8[] memory ns, uint8[] memory nv, uint8[] memory am, uint8[] memory gm) = marks();
         uint256 n = m.observations;
         string memory before = n == 0 && bytes(m.lc).length == 0 ? mheader(m.data).lcInitial : m.lc;
-        m.data.obsT.push(c);
-        m.data.obsNow.push(c + m.shift);
-        m.data.obsSt.push(before);
+        opush(m.data, n, c, c + m.shift, before);
         m.observations = uint64(n + 1);
         m.lastT = int96(c);
         m.hasLastT = true;
@@ -1069,6 +1084,8 @@ def shared_regimes(t: str) -> str:
     """The shared base `t` with the regimes (see _REGIMES)."""
     from . import norms_monitor_sol as M
     for old, new in M._REGIME_EDITS:
+        if "obsT" in old:
+            continue          # see _obs: the time of the trace is in the word of the observation
         if old == "    int256 failedAt;\n}":
             old, new = "    int256 failedAt;\n", ("    int256 failedAt;\n"
                                                  "    int256 shift;              // the time of the trace minus the clock\n")
@@ -1076,6 +1093,7 @@ def shared_regimes(t: str) -> str:
             old = "string memory before = n == 0 ? mheader(m.data).lcInitial : m.lc;"
             new = "string memory before = n == 0 && bytes(m.lc).length == 0 ? mheader(m.data).lcInitial : m.lc;"
         t = _one(t, old, new)
+    t = _one(t, "opush(m.data, n, t, t, before);", "opush(m.data, n, t, t + m.shift, before);")
     t = _one(t, "    // =========================================================================\n"
                 "    // The instance (cadl 0.3.55)",
              _REGIMES + "    // =========================================================================\n"
@@ -1092,6 +1110,73 @@ def shared_regimes(t: str) -> str:
     t = _one(t, "CadlNormsMonitorBase(monitor).initialize(r, model);",
              "CadlNormsMonitorBase(monitor).initialize(r, orchestrator_ == address(0) ? msg.sender : orchestrator_, model);")
     return t
+
+
+# The observations of an instance in one word each (see _obs).
+_OBS = """
+// The observations of an instance (cadl 0.3.55): one word each, data.obs[n]:
+// the time on the clock of the contract (bits 0 to 95, int96), the time of
+// the trace, `now` (bits 96 to 191; the same without regimes), and 1 + the
+// index of the lifecycle state before it among the states of the model
+// (bits 192 to 207; 0 without a lifecycle, where no one reads it).
+function opush(EvalData storage data, uint256 n, int256 t, int256 now_, string memory st) {
+    uint256 k = 0;
+    if (data.hasLifecycle) {
+        (string[] memory states, ) = abi.decode(mrec(data, 8, 0), (string[], string[]));
+        bytes32 h = keccak256(bytes(st));
+        for (uint256 i = 0; i < states.length; i++) {
+            if (keccak256(bytes(states[i])) == h) { k = i + 1; break; }
+        }
+    }
+    data.obs[n] = uint256(uint96(int96(t))) | uint256(uint96(int96(now_))) << 96 | k << 192;
+}
+
+function otime(EvalData storage data, uint256 n) view returns (int256) {
+    return int96(uint96(data.obs[n]));
+}
+
+function onow(EvalData storage data, uint256 n) view returns (int256) {
+    return int96(uint96(data.obs[n] >> 96));
+}
+
+function ostate(EvalData storage data, uint256 n) view returns (string memory) {
+    uint256 k = data.obs[n] >> 192 & 0xffff;
+    if (k == 0) return "";
+    (string[] memory states, ) = abi.decode(mrec(data, 8, 0), (string[], string[]));
+    return states[k - 1];
+}
+"""
+
+
+def _subst_index(t: str, name: str, fn: str) -> str:
+    """`X.name[i]` -> `fn(X, i)` for X data or m.data, with i balanced."""
+    out, at = [], 0
+    for m in re.finditer(r"\b((?:m\.)?data)\." + name + r"\[", t):
+        if m.start() < at:
+            continue
+        i, depth = m.end(), 1
+        while depth:
+            depth += {"[": 1, "]": -1}.get(t[i], 0)
+            i += 1
+        out.append(t[at:m.start()] + f"{fn}({m.group(1)}, {t[m.end():i - 1]})")
+        at = i
+    return "".join(out) + t[at:]
+
+
+def _obs(t: str) -> str:
+    """The time, the time of the trace and the lifecycle state before an
+    observation in one word (opush) instead of a new word in each of two
+    arrays (three with regimes), and their lengths."""
+    t = _one(t, "    int256[] obsT;\n", "    mapping(uint256 => uint256) obs;   // the observations (opush)\n")
+    t = _one(t, "    string[] obsSt;          // lifecycle state before each observation\n", "")
+    t = _one(t, 'if (h == keccak256("now")) return Val(K_N, data.obsT[p], "");',
+             'if (h == keccak256("now")) return Val(K_N, onow(data, p), "");')
+    t = _one(t, "        m.data.obsT.push(t);\n        m.data.obsSt.push(before);\n",
+             "        opush(m.data, n, t, t, before);\n")
+    t = _subst_index(t, "obsT", "otime")
+    t = _subst_index(t, "obsSt", "ostate")
+    assert "obsT" not in t and "obsSt" not in t
+    return _one(t, "library CadlNormsEval {", _OBS + "\nlibrary CadlNormsEval {")
 
 
 def _cut(t: str, head: str) -> tuple[str, str]:
@@ -1259,7 +1344,9 @@ def shared_base(base: str) -> str:
     t = _one(t, "        TermHead memory th = mthead(m.data, j);\n        if (th.kind == T_PREDICATE) {\n",
              "        { uint256 c = ctroot(j); if (c != 0) return tocc(m.data, c, j, n, msgs, created); }\n"
              "        TermHead memory th = mthead(m.data, j);\n        if (th.kind == T_PREDICATE) {\n")
-    return _record_in_items(t)
+    t, c = re.subn(r"mnorm\((m\.data|data), (\w+)\)\.id\b", r"mnormId(\1, \2)", t)
+    assert c >= 2, c
+    return _record_in_items(_obs(t))
 
 
 def data_contract(name: str, data: bytes) -> str:
@@ -1338,8 +1425,8 @@ def generate_shared(sos: SoSDefinition, contract: ContractDef, name: str | None 
 # about 0.5 %; and per line of `croot` (the compiled roots of 32 node ids,
 # up to the last one), which the implementation reads (evalTruth) and
 # which grows with the model.
-SHARED_RUNTIME = 20250
-SHARED_REGIMES_RUNTIME = 23600
+SHARED_RUNTIME = 19250
+SHARED_REGIMES_RUNTIME = 22800
 CROOT_LINE = 88
 
 

@@ -50,10 +50,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   contracts with versions still get the monitor per instance. To make room
   below EIP-170, the shared form records an observation in
   `CadlNormsItems` and copies the operators of a norm in `CadlNormsMulti`:
-  the implementation is at most 20.3 KB without regimes (23.2 KB before)
-  and 23.6 KB with them, plus 88 B per 32 node ids of compiled roots
-  (`shared_runtime`); a model above EIP-170 by this estimate is refused.
-  The IW3IP disclosure request costs 3.36M gas (3.34M before).
+  with the reading of a norm id below, the implementation is at most
+  19.3 KB without regimes (23.2 KB before) and 22.8 KB with them, plus 88 B
+  per 32 node ids of compiled roots (`shared_runtime`); a model above
+  EIP-170 by this estimate is refused.
+- The shared form keeps an observation in one word (its time on the
+  clock of the contract, the time of the trace and the lifecycle state
+  before it, as an index into the states of the model) instead of a new
+  word in each of two arrays (three with regimes); a norm that the end of
+  the instance closes while it is active does not write `before`, which
+  follows from the time of the last observation; and the implementation
+  reads the id of a norm without the decoder of the whole record. The
+  state hash is unchanged: the tests compare the chain of commitments of
+  the shared form with that of the per-instance form on the same calls,
+  with and without regimes. The IW3IP disclosure request costs 3.0M gas
+  (observations 2.42M), 3.3M before.
 - Solidity norms monitor: `cadl codegen -t solidity` estimates the gas of
   the creation of each monitor and refuses one above the gas limit of one
   transaction of EIP-7825 (2^24, from the Osaka fork), as it refuses one

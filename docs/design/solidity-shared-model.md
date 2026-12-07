@@ -212,7 +212,16 @@ regimes and versions, is as before):
   int96 and 64 bits (|t| <= MAX_T < 2^74); two flag bits say which of
   them were written, so a time never written is not read, and a first
   activation at time 0 writes none. `from`, set for a reparation only, is
-  read only when its flag is set.
+  read only when its flag is set. A norm that the end of the instance
+  closes while it is active does not write `before` (a new word for most
+  norms): a flag bit says that it was active until the last observation,
+  where the instance was settled, and `nbefore` adds that time.
+- **Observations.** The time of an observation on the clock of the
+  contract, the time of the trace (`now`, which differs with regimes) and
+  the lifecycle state before it (1 + its index among the states of the
+  model) are one word, `EvalData.obs[n]` (`opush`, `otime`, `onow`,
+  `ostate`), instead of a new word in each of two arrays (three with
+  regimes) and their lengths.
 - **Operators.** A norm that is fulfilled, violated or discharged clears
   only the operators of its kind of content (one temporal operator, the
   tree, or General), and none at the end of the instance, when nothing
@@ -223,25 +232,28 @@ regimes and versions, is as before):
 
 The state hash of the commitments is unchanged: the same fields, encoded
 as before. The tests compare the shared form with `cadl norms-eval` as
-before; the per-instance form is unchanged.
+before, and its chain of commitments with that of the per-instance form
+on the same calls (with and without regimes); the per-instance form is
+unchanged.
 
 Measured with Hardhat (solc 0.8.28, 200 runs) on the IW3IP disclosure
 request, the same on Prague and Osaka:
 
-| gas | interpreted | contents compiled | and the state above |
-|---|---|---|---|
-| create (clone and initialize) | 0.34M | 0.34M | 0.34M |
-| begin | 0.35M | 0.35M | 0.21M |
-| 3 observations | 7.09M | 4.88M | 2.79M |
-| per request | 7.78M | 5.58M | **3.34M** |
-| once (libraries, data, implementation, factory) | 39.8M | 42.8M | 43.9M |
+| gas | interpreted | contents compiled | and the state above | and the observations, `before`, the ids |
+|---|---|---|---|---|
+| create (clone and initialize) | 0.34M | 0.34M | 0.34M | 0.34M |
+| begin | 0.35M | 0.35M | 0.21M | 0.21M |
+| 3 observations | 7.09M | 4.88M | 2.79M | 2.42M (0.99 / 0.72 / 0.71M) |
+| per request | 7.78M | 5.58M | 3.34M | **2.97M** |
+| once (libraries, data, implementation, factory) | 39.8M | 42.8M | 43.9M | 44.6M |
 
-`begin` costs less because the state hash of its commitment reads one
-word for the norms instead of seven per norm. What is left is mostly the
-values observed (a new word per value), the times and lifecycle states
-of the observations (two arrays), the times of the norms that end
-(`before`), and the commitment. The implementation is at most 23 198 B (solc 0.8.37,
-200 runs), 1.4 KB below EIP-170.
+The last column has the changes of "Regimes" below: `record` in
+`CadlNormsItems` costs 12 500 gas per request, and reading the id of a
+norm alone saves about 50 000 per observation that changes a norm
+(`NormChanged`). With one optimizer run a request costs 2.99M. `begin` costs less because the state hash of its commitment
+reads one word for the norms instead of seven per norm. What is left is
+mostly the values observed (a new word per value), the reads of the
+model, and the commitment.
 
 ## Regimes
 
@@ -270,9 +282,13 @@ room left below EIP-170. So the shared form, with or without regimes,
 moves code from the implementation to the libraries: the recording of an
 observation (`record`, with `prune` and `newKnown`) to `CadlNormsItems`,
 and the copies of the operators of a norm (`loadMulti`, `loadGeneral`,
-with their decoders) to `CadlNormsMulti`. The implementation without
-regimes goes from 23.2 KB to 20.2 KB, and with them is 23.5 KB (solc
-0.8.37, 200 runs). The tests run the random traces with regimes of the
+with their decoders) to `CadlNormsMulti`, and the implementation reads
+the id of a norm (for `NormChanged` and `normIds`) without the decoder of
+the whole record. The implementation without regimes goes from 23.2 KB
+to about 19.2 KB, and with them is about 22.7 KB (solc 0.8.37, 200 runs),
+plus about 88 B per 32 node ids up to the last compiled root (the table `croot`, which the implementation reads):
+`shared_runtime` estimates it, and `cadl codegen` refuses a model whose
+implementation it estimates above EIP-170. The tests run the random traces with regimes of the
 per-instance form (`test_regime_targets.py`) on the shared form against
 the reference, and check that only the orchestrator sets a regime, and
 only one of the file.

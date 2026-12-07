@@ -105,10 +105,10 @@ def _fn(md: dict, i: int) -> str:
         body = f"        bytes32 h = {_hash(s1)};\n"
         body += "        if (data.hasBinding[h]) return CadlNormsEval.stored(data.bindings[h]);\n"
         if s1 == b"now":
-            body += "        return Val(K_N, data.obsT[p], \"\");\n"
+            body += "        return Val(K_N, onow(data, p), \"\");\n"
         else:
             if s1 == b"state":
-                body += "        if (data.hasLifecycle) return Val(K_T, 0, data.obsSt[p]);\n"
+                body += "        if (data.hasLifecycle) return Val(K_T, 0, ostate(data, p));\n"
             body += ("        if (data.history[h] != 0 || data.known[h]) { (Val memory v, ) = lk(data, h, p); return v; }\n"
                      f"        return Val(K_S, 0, {_str(s1)});\n")
     elif op == OP_SYM:
