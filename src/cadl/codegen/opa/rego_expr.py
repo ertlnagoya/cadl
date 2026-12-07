@@ -85,7 +85,7 @@ def expr_to_rego(expr: Expression, ctx: RegoContext | None = None) -> str:
 
     if isinstance(expr, DurationLiteral):
         # Convert to milliseconds as number
-        multipliers = {"ms": 1, "s": 1000, "min": 60000, "h": 3600000, "d": 86400000}
+        multipliers = {"ms": 1, "s": 1000, "min": 60000, "h": 3600000}
         ms = expr.value * multipliers.get(expr.unit, 1)
         return str(ms)
 

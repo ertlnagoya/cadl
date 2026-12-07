@@ -103,7 +103,7 @@ def _parse_actor(text: str) -> ActorRef:
 # Numbers are exact (F.5): a number of a trace is the decimal value it is
 # written as, a time is compared without tolerance, and arithmetic is on
 # rational numbers (`Fraction`). Results are written as floats.
-_UNIT_SECONDS = {"ms": Fraction(1, 1000), "s": 1, "min": 60, "h": 3600, "d": 86400}
+_UNIT_SECONDS = {"ms": Fraction(1, 1000), "s": 1, "min": 60, "h": 3600}
 _NUMBER = (int, float, Fraction)
 _MESSAGE_EVENT_RE = re.compile(r"^(.+?)\s*->\s*(.+?)\s*:\s*(.+)$")
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
@@ -123,7 +123,7 @@ _END_LAST = "last observation of the trace"
 # What is often written for a duration, a string or an operator of A.10
 # and is not: `2.5s`, `'k'`, `and`.
 _FRACTIONAL_DURATION_RE = re.compile(
-    r"(?<![\w.])(\d*\.\d+|\d+\.)\s*(ms|s|min|h|d)(?![A-Za-z0-9_])")
+    r"(?<![\w.])(\d*\.\d+|\d+\.)\s*(ms|s|min|h)(?![A-Za-z0-9_])")
 _LOWER_KEYWORD_RE = re.compile(r"(?<![\w.])(and|or|not)(?![\w(])")
 
 
@@ -139,12 +139,12 @@ def duration_hint(text: str) -> str:
     if m is None:
         return ""
     value = Fraction(Decimal(m.group(1))) * _UNIT_SECONDS[m.group(2)]
-    for unit in ("d", "h", "min", "s", "ms"):
+    for unit in ("h", "min", "s", "ms"):
         n = value / _UNIT_SECONDS[unit]
         if n.denominator == 1:
-            return (f"a duration is an integer followed by ms, s, min, h or d (A.1), "
+            return (f"a duration is an integer followed by ms, s, min or h (A.1), "
                     f"so write {m.group(0).replace(' ', '')} as {n.numerator}{unit}")
-    return (f"a duration is an integer followed by ms, s, min, h or d (A.1), and "
+    return (f"a duration is an integer followed by ms, s, min or h (A.1), and "
             f"{m.group(0).replace(' ', '')} is not a whole number of milliseconds")
 
 
@@ -4122,7 +4122,7 @@ def version_chain(sos: SoSDefinition, path: Any = None, version_paths: Any = (),
 
 def parse_duration_seconds(text: Any) -> Fraction:
     """A duration (`3600s`, `1h`, `500ms`) or a number of seconds, exactly."""
-    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(ms|s|min|h|d)?\s*", str(text))
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(ms|s|min|h)?\s*", str(text))
     if not m:
         raise NormsEvalError(f"not a duration: {text!r} (write it as 3600s, 60min, 1h or 500ms)")
     return Fraction(Decimal(m.group(1))) * Fraction(_UNIT_SECONDS[m.group(2) or "s"])

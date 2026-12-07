@@ -730,13 +730,13 @@ class TestRules:
         (error,) = with_rule(res.errors, "N-4")
         assert hint in error
         # the advice is given once
-        assert error.count("integer followed by ms, s, min, h or d") == 1, error
+        assert error.count("integer followed by ms, s, min or h") == 1, error
 
     def test_n4_other_deadline(self):
         res = check(norms(norm(id="a", kind="obligation", bearer="D", content='"D.x > 0"',
                                deadline="soon")))
         (error,) = with_rule(res.errors, "N-4")
-        assert "write an integer followed by ms, s, min, h or d (for example 5s)" in error
+        assert "write an integer followed by ms, s, min or h (for example 5s)" in error
 
     def test_lifecycle_deadline_hint(self):
         res = check("""

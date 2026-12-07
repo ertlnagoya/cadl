@@ -16,16 +16,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   the IW3IP studies with 7 norms timed out in PRISM after 585 s; its
   two parts take 4 s and 5 s. The messages about the limits of choices
   and time suggest it. Not with `--version`.
-- The duration unit `d` (a day, 86400 s), in every place that takes a
-  duration, and in the targets.
 - `cadl codegen -t solidity` / `-t opa` with `--version FILE` write the
   norms monitor of a contract that a later version adds.
-- `cadl check` warnings: a power whose institutional event counts_as
-  creates only from messages of actors other than its bearer; an
-  obligation with a deadline in a contract that a regime suspends; an
-  obligation triggered by the move to a terminal state, or whose
-  deadline is longer than that of an obligation whose content makes
-  the move.
+- `cadl check` warns about an obligation with a deadline whose trigger
+  is the event of a transition to a terminal state: the instance ends
+  at the observation that activates it, so it is never judged.
 - `cadl codegen -t agent-cedar` warns about each norm that the Cedar
   policies do not cover (a trigger, an `until:`, a non-static content).
 

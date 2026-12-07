@@ -256,7 +256,7 @@ def expr_to_z3(expr: Expression, ctx: Z3Context) -> Any:
 
     if isinstance(expr, DurationLiteral):
         # Convert to milliseconds as integer
-        multipliers = {"ms": 1, "s": 1000, "min": 60000, "h": 3600000, "d": 86400000}
+        multipliers = {"ms": 1, "s": 1000, "min": 60000, "h": 3600000}
         ms = expr.value * multipliers.get(expr.unit, 1)
         return z3.IntVal(ms)
 
