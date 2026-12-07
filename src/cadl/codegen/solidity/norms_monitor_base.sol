@@ -1815,6 +1815,10 @@ library CadlNormsItems {
 uint8 constant INACTIVE = 0;
 uint8 constant ACTIVE = 1;
 uint8 constant SUSPENDED = 2;
+// Whether a power of the contract suspends for a period (effects.for); the
+// generator writes false when none does, and the compiler drops the code of
+// periods, which then costs no gas.
+bool constant HAS_PERIODS = true;
 uint8 constant FULFILLED = 3;
 uint8 constant VIOLATED = 4;
 uint8 constant DISCHARGED = 5;
@@ -1908,7 +1912,7 @@ function setSt(Monitor storage m, uint256 i, uint8 st, uint256 n, int256 t) {
     NormRec storage r = m.recs[i];
     if (r.state == ACTIVE && r.hasSince) r.before += t - r.since;
     r.state = st;
-    r.hasRu = false;
+    if (HAS_PERIODS) r.hasRu = false;
     if (st == ACTIVE) {
         r.since = t;
         r.hasSince = true;
@@ -1927,6 +1931,7 @@ function setSt(Monitor storage m, uint256 i, uint8 st, uint256 n, int256 t) {
 // period (effects.for) has run out end, each as of the end of its period
 // (docs/design/suspend-period.md).
 function resumeDue(Monitor storage m, uint256 n, int256 t) {
+    if (!HAS_PERIODS) return;
     for (uint256 i = 0; i < m.recs.length; i++) {
         NormRec storage r = m.recs[i];
         if (r.state == SUSPENDED && r.hasRu && r.ru <= t) setSt(m, i, ACTIVE, n, r.ru);
@@ -2379,7 +2384,7 @@ abstract contract CadlNormsMonitorBase {
             if (!has || at_ < due) { has = true; due = at_; }
         }
         // the suspended ones whose suspension has a period: that long after it
-        for (uint256 i = 0; i < m.normDefs.length; i++) {
+        for (uint256 i = 0; HAS_PERIODS && i < m.normDefs.length; i++) {
             NormDef storage d = m.normDefs[i];
             NormRec storage r = m.recs[i];
             if (!d.hasDeadline || r.state != SUSPENDED || !r.hasRu
