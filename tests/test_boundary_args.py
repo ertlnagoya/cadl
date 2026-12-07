@@ -16,7 +16,7 @@ import pytest
 from cadl.agents import build_policy, decide
 from cadl.agents_runtime import parse_run_trace, run
 from cadl.codegen import generate
-from cadl.norms_check import NormsCheckError, build_model
+from cadl.norms_check import build_model
 from cadl.norms_eval import evaluate, parse_trace
 from cadl.parser import parse, parse_expr
 from cadl.type_checker import type_check
@@ -328,15 +328,102 @@ def test_python_monitor_evaluates_named_arguments(tmp_path):
         == ["no_raw"]
 
 
-@pytest.mark.parametrize("target", ["opa", "solidity"])
-def test_ir_monitors_leave_out_a_contract_with_named_arguments(tmp_path, target):
-    from cadl.codegen import norms_monitors
-    sos, _ = _sos()
-    (entry,) = norms_monitors(sos, target)
-    assert entry["text"] is None and any("named arguments" in r for r in entry["reasons"])
+def _monitor_traces(seed, count):
+    import random
+    rng = random.Random(seed)
+    arg_sets = [{"raw": True}, {"raw": True, "rows": 3}, {"raw": False}, {"rows": 3}, [True],
+                {"raw": 1}, {"dataset": 2}, {"dataset": 2, "x": "y"}, {"dataset": 3}, [2],
+                [1, 2], [2, 2], {}, []]
+    names = ["read_data", "ingest", "list"]
+    out = []
+    for _ in range(count):
+        lines, t = [{"t": 0, "bindings": {"i": 1, "d": 2}}], 0
+        for _ in range(rng.randint(2, 6)):
+            t += rng.choice([1, 2])
+            msgs = []
+            for _ in range(rng.choice([0, 1, 1, 2])):
+                m = {"from": "HOLDER[1]", "to": "API", "name": rng.choice(names)}
+                args = rng.choice(arg_sets + [None])
+                if args is not None:
+                    m["args"] = args
+                msgs.append(m)
+            lines.append({"t": t, "messages": msgs} if msgs else {"t": t})
+        if rng.random() < 0.5:
+            lines.append({"t": t + 1, "end": True})
+        out.append([json.dumps(x) for x in lines])
+    return out
 
 
-def test_norms_check_refuses_named_arguments():
+def _needs_opa():
+    from tests import norms_targets_support as S
+    if S.opa_binary() is None:
+        pytest.skip("the opa binary is not on PATH")
+    return S
+
+
+def test_opa_monitor_evaluates_named_arguments(tmp_path):
+    S = _needs_opa()
+    from cadl.codegen.opa.norms_monitor_rego import generate_norms_monitor_rego, monitor_package
     sos, _ = _sos()
-    with pytest.raises(NormsCheckError, match="named arguments"):
-        build_model(sos, "TOKEN", bindings=["i=1", "d=2"])
+    c = next(c for c in sos.contracts if c.id == "TOKEN")
+    traces = _monitor_traces(3, 60)
+    refs = [S.reference(sos, lines, "TOKEN") for lines in traces]
+    got = S.run_opa(generate_norms_monitor_rego(sos, c), monitor_package("TOKEN"), traces,
+                    refs, tmp_path)
+    assert S.compare(refs, got) == []
+    assert any(evaluate(sos, parse_trace(x), "TOKEN")["violations"] for x in traces)
+
+
+def test_solidity_monitor_evaluates_named_arguments(tmp_path):
+    from tests import norms_targets_support as S
+    if S.solc_binary() is None or S.evm_python() is None:
+        pytest.skip("no solc or no EVM (CADL_EVM_PYTHON)")
+    from cadl.codegen.solidity.norms_monitor_sol import generate_norms_monitor_sol, monitor_name
+    sos, _ = _sos()
+    c = next(c for c in sos.contracts if c.id == "TOKEN")
+    traces = [t for t in _monitor_traces(5, 16) if S.scalar_values(t)]
+    refs = [S.reference(sos, lines, "TOKEN") for lines in traces]
+    compiled = S.compile_solidity(generate_norms_monitor_sol(sos, c), monitor_name(c.id),
+                                  tmp_path)
+    runs = [S.sol_run(lines, r.get("quantities", [])) for lines, r in zip(traces, refs)]
+    raw = S.run_evm(compiled, f"Monitor.sol:{monitor_name(c.id)}", runs, tmp_path)
+    got = S.sol_results(raw, runs, [n.id for n in c.norms])
+    assert S.compare(refs, got) == []
+
+
+NC_NORMS = """\
+        - id: no_csv
+          kind: prohibition
+          bearer: "HOLDER[i]"
+          content: "HOLDER[i] -> API : read_data(fmt = \\"csv\\")"
+        - id: must_ingest
+          kind: obligation
+          bearer: "HOLDER[i]"
+          content: "HOLDER[i] -> API : ingest(dataset = d)"
+          deadline: 3s
+"""
+
+
+def test_norms_check_translates_named_arguments():
+    from cadl.norms_check import PrismModel, compare_path, evaluate_path, random_paths
+    sos, _ = _sos(SRC + NC_NORMS)
+    m = build_model(sos, "TOKEN", bindings=["i=1", "d=2"])
+    status = {n.id: n.status for n in m.tr.norms}
+    assert all(status[x] == "model" for x in ("no_raw", "no_csv", "must_ingest"))
+    # a message may carry arguments a message event does not name (F.3):
+    # read_data(fmt = "csv", raw = true) matches both prohibitions
+    texts = {a.text() for a in m.tr.atoms}
+    assert {'HOLDER[1] -> API : read_data(raw = true)',
+            'HOLDER[1] -> API : read_data(fmt = "csv")',
+            'HOLDER[1] -> API : read_data(fmt = "csv", raw = true)',
+            'HOLDER[1] -> API : ingest(dataset = 2)'} <= texts
+    pm = PrismModel(m.prism_text(), {"early_end": True})
+    paths = (random_paths(m.tr, 60, seed=7, p_message=0.6)
+             + random_paths(m.tr, 30, seed=8, p_message=0.4, full_length=True))
+    seen = set()
+    for p in paths:
+        assert not compare_path(m, pm, p), p
+        for n in evaluate_path(m.tr, p)["norms"]:
+            seen.add((n["id"], n["state"]))
+    assert {("no_raw", "violated"), ("no_csv", "violated"),
+            ("must_ingest", "fulfilled"), ("must_ingest", "violated")} <= seen

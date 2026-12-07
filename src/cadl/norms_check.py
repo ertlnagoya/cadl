@@ -484,6 +484,15 @@ def _paren(e: tuple) -> str:
 
 # === Translation ===========================================================
 
+class NamedArgs(tuple):
+    """The named arguments of a message, as sorted (name, value) pairs; a
+    message given them has them in an object (F.3)."""
+
+
+def _same_value(w: Any, g: Any) -> bool:
+    return isinstance(w, bool) == isinstance(g, bool) and w == g
+
+
 @dataclass
 class Atom:
     """A concrete message event of the instance."""
@@ -493,11 +502,14 @@ class Atom:
     args: tuple
 
     def message(self) -> dict:
-        return {"from": self.sender, "to": self.receiver, "name": self.name,
-                "args": list(self.args)}
+        args = dict(self.args) if isinstance(self.args, NamedArgs) else list(self.args)
+        return {"from": self.sender, "to": self.receiver, "name": self.name, "args": args}
 
     def text(self) -> str:
-        args = f"({', '.join(json_text(a) for a in self.args)})" if self.args else ""
+        if isinstance(self.args, NamedArgs):
+            args = f"({', '.join(f'{k} = {json_text(v)}' for k, v in self.args)})"
+        else:
+            args = f"({', '.join(json_text(a) for a in self.args)})" if self.args else ""
         return f"{self.sender} -> {self.receiver} : {self.name}{args}"
 
 
@@ -1110,12 +1122,11 @@ class Translator:
         except Exception:
             msg = None
         if isinstance(msg, FunctionCall) and msg.kwargs:
-            # a message with these arguments may have others as well (F.3),
-            # which the atoms of the model do not express
-            raise NormsCheckError(
-                f"the message event {text!r} has named arguments, which are not "
-                f"translated (F.12); norms-eval evaluates them")
-        if isinstance(msg, FunctionCall):
+            # named arguments (F.3): a message that has them, with equal
+            # values, matches; it may have others (see _collect_atoms)
+            name = msg.name
+            args = NamedArgs(sorted((k, self._arg_value(v)) for k, v in msg.kwargs.items()))
+        elif isinstance(msg, FunctionCall):
             name = msg.name
             args = tuple(self._arg_value(a) for a in msg.args) if msg.args else None
         atoms = []
@@ -2358,12 +2369,31 @@ class Environment:
                 terms += [t for t in (n.trigger, n.until, n.content) if t is not None]
             terms += [r.when for r in tr.rules if r.status == "model"]
         raw: list = []
+        named: dict = {}                     # (s, r, name) -> {key: [values]}
         for t in terms:
             if t.kind == "message":
                 for s, r, name, args in t.atoms:
+                    if isinstance(args, NamedArgs):
+                        keys = named.setdefault((s, r, name), {})
+                        for k, v in args:
+                            vals = keys.setdefault(k, [])
+                            if not any(_same_value(v, x) for x in vals):
+                                vals.append(v)
+                        continue
                     a = (s, r, name, args if args is not None else ())
                     if a not in raw:
                         raw.append(a)
+        # the messages with named arguments: each key named by a message
+        # event absent or with one of its values; the one without any is
+        # left out (it matches only a message event without arguments,
+        # whose atom is there)
+        _absent = object()
+        for (s, r, name), keys in named.items():
+            ks = sorted(keys)
+            for combo in itertools.product(*([_absent] + keys[k] for k in ks)):
+                pairs = NamedArgs((k, v) for k, v in zip(ks, combo) if v is not _absent)
+                if pairs:
+                    raw.append((s, r, name, pairs))
         if len(raw) > MAX_ATOMS:
             raise NormsCheckError(
                 f"the contract instance has {len(raw)} message events; norms-check 0.1 "
@@ -2371,8 +2401,14 @@ class Environment:
         self.atoms = [Atom(*a) for a in raw]
 
         def same(want: tuple, got: tuple) -> bool:
+            if isinstance(want, NamedArgs):
+                have = dict(got) if isinstance(got, NamedArgs) else None
+                return have is not None and all(
+                    k in have and _same_value(v, have[k]) for k, v in want)
+            if isinstance(got, NamedArgs):
+                return False
             return len(want) == len(got) and all(
-                isinstance(w, bool) == isinstance(g, bool) and w == g for w, g in zip(want, got))
+                _same_value(w, g) for w, g in zip(want, got))
 
         for t in terms:
             if t.kind == "message":

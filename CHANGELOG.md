@@ -30,9 +30,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - A permission or prohibition of an enforced contract whose message has
   literal or name arguments now matches only messages with those
   arguments. Before, G-14 warned that the arguments were not considered.
-- The norms monitors of the `opa` and `solidity` targets leave out a
-  contract with named arguments, with the reason; `norms-check` refuses
-  it. The python monitor and `norms-eval` evaluate named arguments.
+- `norms-eval` and the norms monitors of the `python`, `opa` and
+  `solidity` targets evaluate named arguments. `norms-check` translates
+  them: a message with named arguments is in the model with each
+  non-empty choice of the names the message events give, each with one
+  of their values, and counts against the limit of 16 message events.
 
 ## [0.3.54] — 2026-12-04
 

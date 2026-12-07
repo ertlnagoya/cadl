@@ -681,10 +681,25 @@ args_ok(_, term, _) if term.args == null
 
 args_ok(j, term, m) if {
 	term.args != null
+	object.get(term, "arg_names", null) == null
+	is_array(m.args)
 	want := msg_args[j]
 	count(want) == count(m.args)
 	every i, w in want {
 		eq_raw(w, m.args[i]) == true
+	}
+}
+
+# named arguments (F.3): the message has each of them, with an equal value,
+# in an object; it may have others
+args_ok(j, term, m) if {
+	names := object.get(term, "arg_names", null)
+	names != null
+	is_object(m.args)
+	want := msg_args[j]
+	every i, w in want {
+		has(m.args, names[i])
+		eq_raw(w, m.args[names[i]]) == true
 	}
 }
 
@@ -1447,12 +1462,13 @@ errs[10] := "a message is an object with from, to, name and optional args" if {
 	is_array(obs.messages)
 	some m in obs.messages
 	not regex.match(_NAME_RE, m.name)
-} else := "'args' of a message must be a list" if {
+} else := "'args' of a message must be a list (positional arguments) or an object (named arguments)" if {
 	not finishing
 	is_array(obs.messages)
 	some m in obs.messages
 	has(m, "args")
 	not is_array(m.args)
+	not is_object(m.args)
 }
 
 errs[11] := "'state' must be a string" if {
