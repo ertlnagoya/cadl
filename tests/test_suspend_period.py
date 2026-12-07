@@ -390,3 +390,22 @@ def test_solidity_with_versions(tmp_path):
                     ids=True)
     bad = S.compare_versions(refs, V.sol_results_versions(raw, runs))
     assert bad == [], (traces[bad[0][0]], bad[0])
+
+
+def test_shared_model_refuses_a_period(sos):
+    """The shared model (--shared-model) does not encode effects.for: it
+    refuses the contract with the reason; the per-instance monitor has it."""
+    from cadl.codegen.norms_ir import NormsTargetUnsupported
+    from cadl.codegen.solidity.norms_monitor_shared import generate_shared
+    with pytest.raises(NormsTargetUnsupported, match=r"effects\.for of postpone"):
+        generate_shared(sos, sos.contracts[0])
+
+
+def test_shared_base_has_no_period_code():
+    """A contract without a period: the per-instance monitor leaves the end
+    of a period out of its state hash, so the commitments of both forms
+    stay those of cadl 0.3.54."""
+    from cadl.codegen.solidity.norms_monitor_shared import shared_base
+    from cadl.codegen.solidity import norms_monitor_sol as M
+    base = shared_base(M._base(None))
+    assert "hasRu" not in base and "HAS_PERIODS = false" in base

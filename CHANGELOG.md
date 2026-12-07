@@ -20,7 +20,80 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   monitors of the Python, OPA and Solidity targets, whose
   `next_deadline` / `next_check` include the deadline after the period.
   `cadl norms-check` refuses a contract with a period, with an error that
-  names the power. Without `for:` nothing changes.
+  names the power. The shared model of the Solidity target
+  (`--shared-model`) refuses one too, with the reason; the per-instance
+  monitor has it. Without `for:` nothing changes.
+
+- `cadl codegen -t solidity --shared-model`: the norms monitor of a
+  contract without regimes and versions is generated as a shared model
+  (design: `docs/design/solidity-shared-model.md`). The model (nodes,
+  terms, norms, rules, items, actors, lifecycle, temporal operators) is
+  encoded as ABI records in data contracts `<Monitor>Data<k>` of at most
+  24 000 B each, as many as needed; the monitor becomes an implementation
+  that reads them with EXTCODECOPY; `CadlNormsMonitorFactory.create(reporter)`
+  makes an EIP-1167 clone per contract instance, which keeps only the
+  state of its instance. The clone has the operations, events and
+  verdicts of the per-instance monitor (the tests run the same traces and
+  every norm group as a part against `cadl norms-eval`). The per-instance
+  form stays the default, and stays for contracts with regimes or
+  versions. `norms_monitors(..., shared=True)`, `generate(..., shared=True)`.
+- The shared form (`--shared-model`) compiles the contents and the terms
+  that the interpreter does not need: every node that only reads values
+  (literals, names, quantities, the request, NOT, AND, OR, comparisons,
+  IN) becomes a Solidity function with its keys hashed at compile time,
+  in libraries `CadlNormsCompiled<k>`, and every event or message term
+  becomes a matcher with its patterns and actor declarations resolved at
+  compile time, in libraries `CadlNormsTerms<k>`. Temporal operators,
+  General contents and actor references with an index variable stay
+  interpreted. On the IW3IP disclosure request the observations of one
+  request cost 4.9M gas instead of 7.1M.
+- The shared form writes fewer storage words per observation: a value of a
+  quantity is one word (its observation, kind and number as int128; a
+  string or a larger number apart), and the last value shares the word of
+  the quantity with the count; a name with a value needs no `known` word;
+  the states, verdicts and flags of the norms are 16 bits each, 16 to a
+  word, and their times two words of int96 read only once written; a norm
+  that ends clears only the operators of its kind of content, and none at
+  the end of the instance; the counters share one word. The state hash of
+  the commitments is unchanged. On the IW3IP disclosure request the
+  observations cost 2.8M gas instead of 4.9M, and a request (clone,
+  `begin` and observations) 3.3M instead of 5.6M. An instance has at most
+  2^32 observations.
+- Solidity norms monitor: `cadl codegen -t solidity` estimates the gas of
+  the creation of each monitor and refuses one above the gas limit of one
+  transaction of EIP-7825 (2^24, from the Osaka fork), as it refuses one
+  above EIP-170 and EIP-3860 (`--creation-gas-limit GAS` sets another
+  limit, 0 none, for a network without EIP-7825). The estimate holds for
+  solc 0.8.24 to 0.8.37 with 1 to 200 optimizer runs: it is fitted to the
+  creation of 256 monitors (plain, regimes, versions, both) and is 1 to
+  9 % above the gas measured. For each monitor it prints the estimates of
+  the runtime code, the creation code and the creation gas against the
+  three limits, with the headroom of each. The richest test contract,
+  about 19.6M gas to create, is now split into parts by default.
+  `generate_norms_monitor_sol` checks the gas only when given
+  `creation_gas_limit`; `norms_monitors` checks 2^24 by default.
+- `cadl codegen -t solidity --split-norms auto|groups|off`: a contract
+  whose norms monitor is above a limit of the EVM is no longer left
+  without a monitor; it gets one monitor per part of its norms,
+  `<Contract>Part<k>NormsMonitor.sol` (auto, the default). The norms are
+  grouped so that no norm refers to a norm of another part (the norms
+  that a power's `effects:` name, a reparation, the target of an
+  amendment's `transform`, powers over the same act, norms reading the
+  same institutional event of a counts-as rule; over every version with
+  `--version`), and the groups are put in as few parts as fit. Each part
+  takes the counts-as rules its norms read, every `assume:` item and the
+  lifecycle; the `guarantee:` items go to the first part. `groups` gives
+  every group its own monitor; `off` keeps the refusal. Given the same
+  observations, each part decides its norms as the monitor of the whole
+  contract (`cadl.codegen.norms_split`; `norms_monitors(..., split=)`).
+- Solidity norms monitor: every call of the reporter and the
+  orchestrator appends to a chain of commitments, `commitment()` and
+  `commitments()`, with the event `Commitment(seq, input, state,
+  commitment)`: c_k = keccak256(abi.encode(c_(k-1), keccak256(calldata),
+  state)), where `state` hashes the counters, the last time, the
+  lifecycle state, the failed assumption and the record of every norm
+  and item. A replay of the same calls gives the same chain, so the first
+  call whose state differs from a claimed one can be found.
 
 ### Changed
 
@@ -28,6 +101,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   `resume`, `discharge` and `for` is an error (N-5); it was ignored in
   silence. Note that cadl 0.3.54 and earlier ignore `for:` in the same
   way, and read a suspension with a period as one without.
+
+- Solidity norms monitor: `settle` and `onViolation` moved from the
+  monitor contract into the library `CadlNormsActs`. The runtime code of
+  the monitor with versions and regimes is now about 22.6 KB at most
+  (23.9 KB before), 2.0 KB below EIP-170 (0.7 KB before); the estimates
+  of the runtime code are 16 150 bytes for the monitor (17 250 before)
+  and 15 700 for `CadlNormsActs` (12 200 before).
 
 ## [0.3.54] — 2026-12-04
 

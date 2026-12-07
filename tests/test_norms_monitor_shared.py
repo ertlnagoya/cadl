@@ -1,0 +1,185 @@
+"""The Solidity norms monitor with a shared model (cadl 0.3.55,
+docs/design/solidity-shared-model.md): the model in data contracts, each
+instance an EIP-1167 clone. The same traces give the same states and
+verdicts as the reference evaluator (`cadl norms-eval`), as for the
+monitor per instance."""
+
+from __future__ import annotations
+
+import random
+from pathlib import Path
+
+import pytest
+
+import tests.norms_targets_support as S
+from cadl.codegen.norms_split import norm_groups, part_of, sos_with
+from cadl.codegen.solidity import norms_monitor_compiled as C
+from cadl.codegen.solidity.norms_monitor_sol import monitor_name
+from cadl.codegen.solidity.norms_monitor_shared import (
+    CHUNK, abi_encode, blob, chunks, generate_shared, model_of, records,
+)
+from cadl.codegen.solidity.norms_monitor_sol import generate_norms_monitor_sol
+from cadl.parser import parse_file
+
+from tests.test_norms_monitor import _RICH, _ROBOT, EXAMPLE, RICH, _random_trace
+from tests.test_norms_monitor_targets import _ex_traces, _memoize_parser, _count, needs_evm
+
+
+_LAST_COMPILED: list = []  # the contracts of the last _evm_shared
+_RAW: list = []          # the raw results of the last _evm_shared, for the gas
+
+
+def _evm_shared(sos, traces: list, tmp: Path, contract=None) -> tuple:
+    contract = contract or sos.contracts[0]
+    name = monitor_name(contract.id)
+    refs = [S.reference(sos, lines) for lines in traces]
+    text = generate_shared(sos, contract)
+    compiled = S.compile_solidity(text, name, tmp)
+    _LAST_COMPILED[:] = list(compiled)
+    data = sorted((k for k in compiled if k.startswith(f"Monitor.sol:{name}Data")),
+                  key=lambda k: int(k.rsplit("Data", 1)[1]))
+    runs = [S.sol_run(lines, r.get("quantities", [])) for lines, r in zip(traces, refs)]
+    raw = S.run_evm(compiled, f"Monitor.sol:{name}", runs, tmp,
+                    shared={"data": data, "factory": "Monitor.sol:CadlNormsMonitorFactory"})
+    _RAW[:] = [raw]
+    got = S.sol_results(raw, runs, [n.id for n in contract.norms])
+    return refs, got
+
+
+def test_the_abi_encoding_of_a_struct():
+    """abi.encode((uint8, string, uint256[])) as solc writes it."""
+    enc = abi_encode([("tuple", ["uint", "string", ("array", "uint")])], [[7, "ab", [1, 2]]])
+    words = [enc[i:i + 32].hex() for i in range(0, len(enc), 32)]
+    assert int(words[0], 16) == 0x20                       # the struct is dynamic
+    assert int(words[1], 16) == 7 and int(words[2], 16) == 0x60 and int(words[3], 16) == 0xa0
+    assert int(words[4], 16) == 2 and words[5].startswith("6162")
+    assert [int(w, 16) for w in words[6:]] == [2, 1, 2]
+
+
+def test_the_model_is_the_one_of_the_constructor():
+    sos = parse_file(EXAMPLE)
+    c = sos.contracts[0]
+    md = model_of(generate_norms_monitor_sol(sos, c))
+    assert [d[0].decode() for d in md["norms"]] == [n.id for n in c.norms]
+    assert md["contractId"].decode() == c.id and md["hasLifecycle"]
+    recs = records(md)
+    data = blob(recs)
+    # the table of a kind gives its count and the offsets of its records
+    tab = int.from_bytes(data[4 * 3:4 * 3 + 4], "big")
+    assert int.from_bytes(data[tab:tab + 4], "big") == len(c.norms)
+    first = int.from_bytes(data[tab + 4:tab + 8], "big")
+    assert data[first:first + len(recs[3][0])] == recs[3][0]
+    assert b"".join(chunks(data)) == data and all(len(x) <= CHUNK for x in chunks(data))
+
+
+@needs_evm
+def test_evm_example_traces(tmp_path):
+    refs, got = _evm_shared(parse_file(EXAMPLE), _ex_traces(), tmp_path)
+    assert S.compare(refs, got) == []
+
+
+RANDOM = [("robot_delivery", EXAMPLE, _ROBOT, 20261121), ("rich", RICH, _RICH, 20261122)]
+
+
+@needs_evm
+@pytest.mark.parametrize("name,path,vocab,seed", RANDOM, ids=[r[0] for r in RANDOM])
+def test_evm_random_traces(name, path, vocab, seed, tmp_path, monkeypatch):
+    """The random traces of the monitor per instance; the rich contract has
+    contents with two or more temporal operators and General ones, whose
+    operators the clone copies at their first use."""
+    _memoize_parser(monkeypatch)
+    sos = parse_file(path)
+    rng = random.Random(seed + 100)
+    traces = [_random_trace(rng, vocab) for _ in range(_count(6))]
+    refs, got = _evm_shared(sos, traces, tmp_path)
+    assert S.compare(refs, got) == []
+
+
+@needs_evm
+@pytest.mark.parametrize("nodes,terms", [(3, 2), (0, 0)], ids=["many_libraries", "interpreted"])
+def test_evm_compiled_contents_in_libraries(nodes, terms, tmp_path, monkeypatch):
+    """The compiled contents and terms split into many libraries (3 nodes,
+    2 terms each), and none compiled (the interpreter alone), on the random
+    traces of the rich contract."""
+    _memoize_parser(monkeypatch)
+    monkeypatch.setattr(C, "NODES_PER_LIBRARY", nodes)
+    monkeypatch.setattr(C, "TERMS_PER_LIBRARY", terms)
+    sos = parse_file(RICH)
+    rng = random.Random(20261207)
+    traces = [_random_trace(rng, _RICH) for _ in range(_count(4))]
+    refs, got = _evm_shared(sos, traces, tmp_path)
+    assert S.compare(refs, got) == []
+    libs = [x for x in _LAST_COMPILED if "CadlNormsCompiled" in x or "CadlNormsTerms" in x]
+    assert (len(libs) > 4) if nodes else libs == []
+
+
+@needs_evm
+def test_evm_values_beyond_one_word(tmp_path, monkeypatch):
+    """A value of a quantity is one storage word with the number as int128;
+    a string, or a number beyond int128 (here 10**33 and -10**40 times
+    10**6), is kept apart (EvalData.wide), and the values read back are
+    the same as `cadl norms-eval` reads, also after earlier ones are pruned."""
+    _memoize_parser(monkeypatch)
+    vocab = dict(_RICH, values=dict(_RICH["values"]))
+    vocab["values"]["R[1].load"] = [0, 10**33, -(10**33), 9, 12, None]
+    vocab["values"]["R[1].temp"] = [20, 10**40, -(10**40), 95, None]
+    vocab["values"]["demand"] = [0, 2**130, 4, None]
+    sos = parse_file(RICH)
+    rng = random.Random(20261209)
+    traces = [_random_trace(rng, vocab) for _ in range(_count(4))]
+    refs, got = _evm_shared(sos, traces, tmp_path)
+    assert S.compare(refs, got) == []
+
+
+def test_compiled_roots_read_only_values():
+    """A compiled root and the nodes below it are literals, names, quantities,
+    the request, NOT, AND, OR, comparisons and IN; every other node is
+    interpreted, and every node of a compiled subtree has a function."""
+    sos = parse_file(RICH)
+    md = model_of(generate_norms_monitor_sol(sos, sos.contracts[0]))
+    text, nlibs = C.compiled(md)
+    below = {i for r in C.roots(md) for i in C._subtree(md, r)}
+    assert below and nlibs >= 1
+    for i, x in enumerate(md["nodes"]):
+        if i in below:
+            assert x[0] <= C.OP_IN and (x[0] not in (C.OP_SYM, C.OP_MEM) or x[5] in (C.I_NONE, C.I_LIT))
+            assert f"function n{i}(" in text
+        else:
+            assert f"function n{i}(" not in text
+    terms, _ = C.compiled_terms(md)
+    for j, t in enumerate(md["terms"]):
+        assert (f"function t{j}(" in terms) == (t[0] in (C.T_EVENT, C.T_MESSAGE))
+
+
+@needs_evm
+def test_evm_every_part_with_a_shared_model(tmp_path, monkeypatch):
+    """Each part of a split contract (cadl.codegen.norms_split), with a
+    shared model, decides its norms as `cadl norms-eval` does on the part,
+    which decides them as on the whole contract (test_norms_monitor_split.py)."""
+    _memoize_parser(monkeypatch)
+    sos = parse_file(EXAMPLE)
+    c = sos.contracts[0]
+    rng = random.Random(20261208)
+    traces = [_random_trace(rng, _ROBOT) for _ in range(_count(4))]
+    for k, g in enumerate(norm_groups([c])):
+        psos = sos_with(sos, part_of(c, g, k == 0))
+        refs, got = _evm_shared(psos, traces, tmp_path / f"p{k}")
+        assert S.compare(refs, got) == [], g
+
+
+def test_cli_shared_model(tmp_path):
+    """`--shared-model` writes the data contracts, the implementation and the
+    factory into the monitor's file and reports the size of the model."""
+    import subprocess
+    import sys
+    out = tmp_path / "out"
+    proc = subprocess.run([sys.executable, "-m", "cadl.cli", "codegen", str(EXAMPLE), "-t", "solidity",
+                           "--shared-model", "-o", str(out)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert "shared model:" in proc.stdout and "CadlNormsMonitorFactory.create(reporter)" in proc.stdout
+    text = (out / "DeliverySlaNormsMonitor.sol").read_text()
+    assert "contract CadlNormsMonitorFactory" in text
+    assert "contract DeliverySlaNormsMonitorData0" in text
+    plain = subprocess.run([sys.executable, "-m", "cadl.cli", "codegen", str(EXAMPLE), "-t", "solidity",
+                            "-o", str(tmp_path / "plain")], capture_output=True, text=True)
+    assert "CadlNormsMonitorFactory" not in (tmp_path / "plain" / "DeliverySlaNormsMonitor.sol").read_text()
