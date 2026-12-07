@@ -339,6 +339,7 @@ def _lower_norm(n, with_agents: bool = False) -> NormSpecIR:
         until=n.until,
         content=n.content,
         deadline_ms=n.deadline_ms,
+        limit=n.limit,
         on_violation_severity=(ov.severity if ov else None),
         on_violation_sanction=(ov.sanction if ov else None),
         on_violation_reparation=(ov.reparation if ov else None),

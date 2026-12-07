@@ -6,6 +6,24 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Norms extension (Appendix F): `limit: n` on a permission or a
+  prohibition whose content is a message event or an institutional
+  event (N-20). Each matching message and each creation of the event
+  counts while the norm is active (not while it is suspended, and only
+  inside its deadline window). A permission is discharged at the n-th
+  occurrence; a prohibition is violated by the occurrence that makes the
+  count greater than n, so "at most n times" no longer needs a counts-as
+  rule and a quantity. An amendment keeps the count. `cadl norms-eval`,
+  the Python monitor and `cadl agents-run` implement it; at the boundary
+  (G.5) a prohibition with `limit: n` is in force once n allowed
+  messages have matched it, so the (n+1)-th is denied. N-12 and N-13 do
+  not warn about a prohibition with `limit:`. The IR has the key `limit`.
+  The norms monitors of the OPA and Solidity targets leave out a
+  contract with `limit:`, and `cadl norms-check` reports a prohibition
+  with `limit:` as not translated, each with the reason.
+
 ## [0.3.54] — 2026-12-04
 
 ### Fixed

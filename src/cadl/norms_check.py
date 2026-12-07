@@ -1664,6 +1664,11 @@ class Translator:
                          (list(d.effects.discharge), (ACTIVE, SUSPENDED), DISCHARGED)]
         n.starts = d.trigger is None and d.id not in self.targets
         try:
+            if d.kind == "prohibition" and getattr(d, "limit", None) is not None:
+                # a permission is checked only for whether it can be
+                # activated, which limit: does not change
+                raise _Refuse("limit: (a count of the occurrences of the content) is "
+                              "not translated")
             if d.trigger:
                 n.trigger = self._term(d.trigger, self.events)
             if d.until:
