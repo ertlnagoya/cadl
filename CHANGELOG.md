@@ -31,6 +31,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   General contents and actor references with an index variable stay
   interpreted. On the IW3IP disclosure request the observations of one
   request cost 4.9M gas instead of 7.1M.
+- The shared form writes fewer storage words per observation: a value of a
+  quantity is one word (its observation, kind and number as int128; a
+  string or a larger number apart), and the last value shares the word of
+  the quantity with the count; a name with a value needs no `known` word;
+  the states, verdicts and flags of the norms are 16 bits each, 16 to a
+  word, and their times two words of int96 read only once written; a norm
+  that ends clears only the operators of its kind of content, and none at
+  the end of the instance; the counters share one word. The state hash of
+  the commitments is unchanged. On the IW3IP disclosure request the
+  observations cost 2.8M gas instead of 4.9M, and a request (clone,
+  `begin` and observations) 3.3M instead of 5.6M. An instance has at most
+  2^32 observations.
 - Solidity norms monitor: `cadl codegen -t solidity` estimates the gas of
   the creation of each monitor and refuses one above the gas limit of one
   transaction of EIP-7825 (2^24, from the Osaka fork), as it refuses one

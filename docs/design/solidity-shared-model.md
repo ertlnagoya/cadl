@@ -180,6 +180,67 @@ What is left of an observation is mostly the state of the instance: the
 history of the values (`record`, `makeKnown`), the records of the norms
 (`setSt`), the windows cleared at the end, and the commitment.
 
+## The state of an instance
+
+With the contents compiled, the observations of the IW3IP request cost
+4.9M gas, and 3.1M of it is storage: 1.9M of new words written and 1.1M of
+cold reads. A new storage word costs 22 100 gas, so the shared form
+writes fewer words (`_state`, `_status` and `_words` in
+`norms_monitor_shared.py`; the per-instance form, and so the forms with
+regimes and versions, are as before):
+
+- **Values.** A value of a quantity is one word: its observation (32
+  bits), its kind, and the number as int128; a string, or a number beyond
+  int128, goes to `EvalData.wide` with a flag in the word. The word of a
+  quantity, `EvalData.history[h]`, holds its last value, the count of its
+  values and the first one kept (`prune`); the earlier values are in
+  `hold`. A quantity observed once costs one word instead of four (the
+  array length, the observation, the kind and the number), and a lookup
+  of its last value reads one word. An instance has at most 2^32
+  observations.
+- **Known quantities.** A name with a value is known: its word is not
+  zero. `known` is written only by `begin` and `addQuantities`, and the
+  check of `makeKnown` (a name read inside a temporal operator) runs only
+  after the first observation, where it cannot fail.
+- **Norms.** The state, verdict and flags of a norm are 16 bits of
+  `Monitor.sw`, 16 norms to a word: activating seven norms at the first
+  observation writes one word. The times of a norm (`act`, `from`,
+  `before`, `activatedAt`, `since`) are two words of its record, as
+  int96 and 64 bits (|t| <= MAX_T < 2^74); two flag bits say which of
+  them were written, so a time never written is not read, and a first
+  activation at time 0 writes none. `from`, set for a reparation only, is
+  read only when its flag is set.
+- **Operators.** A norm that is fulfilled, violated or discharged clears
+  only the operators of its kind of content (one temporal operator, the
+  tree, or General), and none at the end of the instance, when nothing
+  reads them again; at the end, the pending check reads only those too.
+- **Counters.** The count of observations, the last time and the flags
+  of the instance share one word, and `keepFrom` shares the word of
+  `hasLifecycle`.
+
+The state hash of the commitments is unchanged: the same fields, encoded
+as before. The tests compare the shared form with `cadl norms-eval` as
+before; the per-instance form is unchanged.
+
+Measured with Hardhat (solc 0.8.28, 200 runs) on the IW3IP disclosure
+request, the same on Prague and Osaka:
+
+| gas | interpreted | contents compiled | and the state above |
+|---|---|---|---|
+| create (clone and initialize) | 0.34M | 0.34M | 0.34M |
+| begin | 0.35M | 0.35M | 0.21M |
+| 3 observations | 7.09M | 4.88M | 2.79M |
+| per request | 7.78M | 5.58M | **3.34M** |
+| once (libraries, data, implementation, factory) | 39.8M | 42.8M | 43.9M |
+
+`begin` costs less because the state hash of its commitment reads one
+word for the norms instead of seven per norm. What is left is mostly the
+values observed (a new word per value), the times and lifecycle states
+of the observations (two arrays), the times of the norms that end
+(`before`), and the commitment. The implementation is at most 23 198 B (solc 0.8.37,
+200 runs), 1.4 KB below EIP-170.
+
+## Steps
 
 1. Plain monitor (no regimes, no versions): data contracts,
    implementation, factory, clones; `--shared-model`; tests against the
