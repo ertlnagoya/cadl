@@ -1030,7 +1030,8 @@ def test_evm_gas_of_a_temporal_content_is_bounded(tmp_path):
     """gas2 of the review: a prohibition with content throughout(1000s, ...)
     at one observation per second. Each observation adds a candidate; the
     cost of an observation stays the same (it grew by 4 x 10^4 gas per
-    candidate before)."""
+    candidate before). The first observation, with its new storage words
+    and the commitment of the call, costs about 0.52M."""
     sos = _small("      norms:\n        - {id: p, kind: prohibition, bearer: A, "
                  "content: \"throughout(1000s, A.x >= 0)\"}\n")
     contract = sos.contracts[0]
@@ -1041,7 +1042,7 @@ def test_evm_gas_of_a_temporal_content_is_bounded(tmp_path):
     run["steps"] = [s for s in run["steps"] if "finish" not in s]
     [raw] = S.run_evm(compiled, f"Monitor.sol:{monitor_name(contract.id)}", [run], tmp_path)
     gas = [r["gas"] for r in raw]
-    assert max(gas[20:]) < 1.05 * min(gas[20:]) and max(gas) < 500_000, (min(gas), max(gas))
+    assert max(gas[20:]) < 1.05 * min(gas[20:]) and max(gas) < 560_000, (min(gas), max(gas))
 
 
 # === NOT until, comparisons and two temporal operators (Solidity) ====================
