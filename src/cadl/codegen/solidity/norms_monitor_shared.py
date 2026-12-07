@@ -903,14 +903,15 @@ def _without_periods(t: str) -> str:
     t = _one(t, "    if (HAS_PERIODS) r.hasRu = false;\n", "")
     i = t.index("function resumeDue(Monitor storage m, uint256 n, int256 t) {")
     j = t.index("\n}\n", i) + 3
-    t = t[:i] + "function resumeDue(Monitor storage m, uint256 n, int256 t) {}\n" + t[j:]
+    t = t[:i] + t[j:]
+    t = _one(t, "        resumeDue(m, n, t);\n", "", 2)
     t = _one(t, "            if (d.hasSuspendFor) { m.recs[x].hasRu = true; m.recs[x].ru = t + d.suspendFor; }\n", "")
     i = t.index("        // the suspended ones whose suspension has a period: that long after it\n")
     j = t.index("\n        }\n", i) + len("\n        }\n")
     t = t[:i] + t[j:]
     t = _one(t, "            // the end of a period (effects.for), only for a monitor that has one\n"
                 "            if (HAS_PERIODS) h = keccak256(abi.encode(h, r.hasRu, r.ru));\n", "")
-    assert "hasRu" not in t and "hasSuspendFor" not in t
+    assert "hasRu" not in t and "hasSuspendFor" not in t and "resumeDue" not in t
     return t
 
 
