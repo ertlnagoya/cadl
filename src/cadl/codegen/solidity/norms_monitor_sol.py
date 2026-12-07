@@ -682,13 +682,16 @@ def _header(name: str, regimes: dict | None) -> list[str]:
 
 def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef,
                                name: str | None = None,
-                               creation_gas_limit: int | None = None) -> str:
+                               creation_gas_limit: int | None = None,
+                               check: bool = True) -> str:
     """The Solidity text of the monitor of one contract. Raises
     `NormsTargetUnsupported` for a contract that cannot be monitored, and
     `MonitorTooLarge` for one above a limit of the EVM (EIP-170, EIP-3860,
     and the gas of its creation when `creation_gas_limit` is given, as
     `norms_monitors` gives CREATION_GAS_LIMIT). `name`: the name of the
-    Solidity contract (default `monitor_name(contract.id)`)."""
+    Solidity contract (default `monitor_name(contract.id)`). `check`: False
+    skips the limits (the shared form reads the model of this text, see
+    norms_monitor_shared.py)."""
     check_contract_id(contract.id)
     sol_name = name or monitor_name(contract.id)
     from ..norms_ir import regime_data
@@ -818,7 +821,8 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef,
         "",
     ]
     text = "\n".join(lines)
-    check_limits(text, creation_gas_limit)
+    if check:
+        check_limits(text, creation_gas_limit)
     return text
 
 

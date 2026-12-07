@@ -21,6 +21,11 @@ orchestrator); "ids": true to read normIds() after each step (the monitor
 with versions changes its norms).
 OUT.json.deploy.json: {"gas": the gas of the creation of the monitor,
 "initcode": its length with the constructor arguments}.
+"shared": {"data": [data contracts], "factory": name} (cadl 0.3.55): the
+monitor has a shared model; the data contracts, the implementation (the
+monitor) and the factory are deployed once, and the runs go to a clone
+that factory.create(0) makes ("gas" is that of create, "once" the gas of
+each deployment).
 OUT.json: per run, per step: {"error": text} for a reverted call, or
 {"verdicts": [states, verdicts, assumptions, guarantees], "logs": [...]}.
 """
@@ -102,15 +107,38 @@ def main() -> int:
     code = contracts[job["monitor"]]["bin"]
     for other, addr in addresses.items():
         code = link(code, other, addr)
-    # the constructor argument: the reporter (zero: the deployer)
-    nargs = job.get("ctor_args", 1)
-    code += encode(["address"] * nargs, ["0x" + "00" * 20] * nargs).hex()
-    # one deployment; each run starts from a snapshot of the chain taken after it
-    address = chain.deploy(code)
-    # the gas of the creation of the monitor, and the length of its creation
-    # code with the constructor arguments, beside OUT.json
-    with open(sys.argv[2] + ".deploy.json", "w", encoding="utf-8") as f:
-        json.dump({"gas": chain.gas, "initcode": len(code) // 2}, f)
+    shared = job.get("shared")
+    if shared:
+        # the shared model (cadl 0.3.55): the data contracts, the implementation
+        # and the factory once, then a clone per instance
+        once = {}
+        data = []
+        for name in shared["data"]:
+            data.append(chain.deploy(contracts[name]["bin"]))
+            once[name] = chain.gas
+        impl = chain.deploy(code)
+        once["implementation"] = chain.gas
+        fcode = contracts[shared["factory"]]["bin"] + encode(["address", "address[]"], [impl, data]).hex()
+        factory = chain.deploy(fcode)
+        once["factory"] = chain.gas
+        create = {"from": chain.acct, "to": factory, "gas": GAS,
+                  "data": "0x" + (keccak(text="create(address)")[:4]
+                                  + encode(["address"], ["0x" + "00" * 20])).hex()}
+        address = decode(["address"], _bytes(chain.t.call(create)))[0]
+        receipt = chain.t.get_transaction_receipt(chain.t.send_transaction(create))
+        assert receipt.get("status") != 0, "create failed"
+        with open(sys.argv[2] + ".deploy.json", "w", encoding="utf-8") as f:
+            json.dump({"gas": receipt["gas_used"], "initcode": 55, "once": once}, f)
+    else:
+        # the constructor argument: the reporter (zero: the deployer)
+        nargs = job.get("ctor_args", 1)
+        code += encode(["address"] * nargs, ["0x" + "00" * 20] * nargs).hex()
+        # one deployment; each run starts from a snapshot of the chain taken after it
+        address = chain.deploy(code)
+        # the gas of the creation of the monitor, and the length of its creation
+        # code with the constructor arguments, beside OUT.json
+        with open(sys.argv[2] + ".deploy.json", "w", encoding="utf-8") as f:
+            json.dump({"gas": chain.gas, "initcode": len(code) // 2}, f)
     t = chain.t
     fresh = t.take_snapshot()
     for run in job["runs"]:

@@ -711,7 +711,7 @@ def sol_run_regimes(lines: list, quantities: list) -> dict:
 
 
 def run_evm(compiled: dict, monitor: str, runs: list, tmp: Path, ctor_args: int = 1,
-            ids: bool = False) -> list:
+            ids: bool = False, shared: dict | None = None) -> list:
     libs = ["Monitor.sol:CadlNormsValues", "Monitor.sol:CadlNormsEval",
             "Monitor.sol:CadlNormsWindows", "Monitor.sol:CadlNormsMulti",
             "Monitor.sol:CadlNormsItems", "Monitor.sol:CadlNormsActs"]
@@ -719,6 +719,8 @@ def run_evm(compiled: dict, monitor: str, runs: list, tmp: Path, ctor_args: int 
         libs.append("Monitor.sol:CadlNormsVersions")
     job = {"contracts": compiled, "libraries": libs, "monitor": monitor, "runs": runs,
            "ctor_args": ctor_args, "ids": ids}
+    if shared is not None:
+        job["shared"] = shared
     tmp.mkdir(parents=True, exist_ok=True)
     (tmp / "job.json").write_text(json.dumps(job), encoding="utf-8")
     proc = subprocess.run([evm_python(), "-I", str(HERE / "norms_evm_driver.py"),
