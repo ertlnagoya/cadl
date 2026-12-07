@@ -8,6 +8,19 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `cadl codegen -t solidity --shared-model`: the norms monitor of a
+  contract without regimes and versions is generated as a shared model
+  (design: `docs/design/solidity-shared-model.md`). The model (nodes,
+  terms, norms, rules, items, actors, lifecycle, temporal operators) is
+  encoded as ABI records in data contracts `<Monitor>Data<k>` of at most
+  24 000 B each, as many as needed; the monitor becomes an implementation
+  that reads them with EXTCODECOPY; `CadlNormsMonitorFactory.create(reporter)`
+  makes an EIP-1167 clone per contract instance, which keeps only the
+  state of its instance. The clone has the operations, events and
+  verdicts of the per-instance monitor (the tests run the same traces and
+  every norm group as a part against `cadl norms-eval`). The per-instance
+  form stays the default, and stays for contracts with regimes or
+  versions. `norms_monitors(..., shared=True)`, `generate(..., shared=True)`.
 - Solidity norms monitor: `cadl codegen -t solidity` estimates the gas of
   the creation of each monitor and refuses one above the gas limit of one
   transaction of EIP-7825 (2^24, from the Osaka fork), as it refuses one

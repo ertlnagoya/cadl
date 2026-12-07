@@ -106,3 +106,21 @@ def test_evm_every_part_with_a_shared_model(tmp_path, monkeypatch):
         psos = sos_with(sos, part_of(c, g, k == 0))
         refs, got = _evm_shared(psos, traces, tmp_path / f"p{k}")
         assert S.compare(refs, got) == [], g
+
+
+def test_cli_shared_model(tmp_path):
+    """`--shared-model` writes the data contracts, the implementation and the
+    factory into the monitor's file and reports the size of the model."""
+    import subprocess
+    import sys
+    out = tmp_path / "out"
+    proc = subprocess.run([sys.executable, "-m", "cadl.cli", "codegen", str(EXAMPLE), "-t", "solidity",
+                           "--shared-model", "-o", str(out)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert "shared model:" in proc.stdout and "CadlNormsMonitorFactory.create(reporter)" in proc.stdout
+    text = (out / "DeliverySlaNormsMonitor.sol").read_text()
+    assert "contract CadlNormsMonitorFactory" in text
+    assert "contract DeliverySlaNormsMonitorData0" in text
+    plain = subprocess.run([sys.executable, "-m", "cadl.cli", "codegen", str(EXAMPLE), "-t", "solidity",
+                            "-o", str(tmp_path / "plain")], capture_output=True, text=True)
+    assert "CadlNormsMonitorFactory" not in (tmp_path / "plain" / "DeliverySlaNormsMonitor.sol").read_text()
