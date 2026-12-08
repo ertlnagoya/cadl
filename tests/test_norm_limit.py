@@ -451,3 +451,11 @@ def test_norms_check_notes_a_large_limit():
     big = build_model(make_sos(MIXED.replace("limit: 2", "limit: 9")), "C", bindings=["i=1"])
     assert any(x.startswith("quota: limit: 9 keeps a count from 0 to 10")
                and "by up to 11" in x for x in big.tr.notes), big.tr.notes
+
+
+def test_shared_model_leaves_out_limit():
+    from cadl.codegen import norms_monitors
+    [r] = norms_monitors(make_sos(MIXED), "solidity", shared=True)
+    assert r["text"] is None
+    assert r["reasons"] == ["may_use: the shared model does not hold limit:; the monitor "
+                            "per instance (without --shared-model) evaluates it"]
