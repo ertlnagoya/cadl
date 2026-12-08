@@ -74,8 +74,11 @@ class TestSolidity:
         assert _sol("ready") == 'stateBool["ready"]'
 
     def test_declared_actor_is_not_state(self):
+        # an attribute of an actor is an observed value keyed by its text
+        # (cadl 0.3.55; before, actors_dispatcher.is_operational, which the
+        # contract did not declare)
         assert _sol("DISPATCHER.is_operational == true") == (
-            "(actors_dispatcher.is_operational == true)"
+            '(stateBool["DISPATCHER.is_operational"] == true)'
         )
 
     def test_index_is_rendered_as_a_name(self):
