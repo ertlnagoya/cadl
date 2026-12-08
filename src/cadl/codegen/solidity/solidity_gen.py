@@ -44,7 +44,22 @@ def generate_solidity(sos: SoSDefinition, output_dir: Path) -> None:
 
         # Generate main orchestrator
         code = generate_main_sol(sos, _bindings(sos))
-        (output_dir / f"{sanitize_id(sos.name)}.sol").write_text(code, encoding="utf-8")
+        (output_dir / f"{orchestrator_name(sos)}.sol").write_text(code, encoding="utf-8")
+
+
+def orchestrator_name(sos: SoSDefinition) -> str:
+    """The name of the orchestrator contract (and of its file): the name of
+    the SoS, or that name with `Orchestrator` appended when a contract of
+    the file (or the regime controller) already has it. With the same name
+    the orchestrator would overwrite that contract's file and deploy
+    itself with `new`, which solc refuses as a circular reference."""
+    name = sanitize_id(sos.name)
+    taken = {sanitize_id(c.id) for c in sos.contracts}
+    if sos.transitions:
+        taken.add("RegimeController")
+    while name in taken:
+        name += "Orchestrator"
+    return name
 
 
 def _bindings(sos: SoSDefinition) -> list | None:
@@ -374,7 +389,7 @@ def generate_regime_sol(sos: SoSDefinition, bindings: list | None = None) -> str
 
 def generate_main_sol(sos: SoSDefinition, bindings: list | None = None) -> str:
     """Generate the main orchestrator Solidity contract."""
-    name = sanitize_id(sos.name)
+    name = orchestrator_name(sos)
 
     lines: list[str] = []
     lines.append("// SPDX-License-Identifier: Apache-2.0")

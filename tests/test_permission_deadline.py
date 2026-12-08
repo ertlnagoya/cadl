@@ -214,6 +214,14 @@ def test_solidity_monitor_agrees_with_norms_eval(tmp_path):
     assert S.compare(refs, got) == []
 
 
+@needs_evm
+def test_solidity_shared_model_agrees_with_norms_eval(tmp_path):
+    from tests.test_norms_monitor_shared import _evm_shared
+    sos = make_sos(MAY + PAUSE)
+    refs, got = _evm_shared(sos, _traces(5, 12), tmp_path)
+    assert S.compare(refs, got) == []
+
+
 REPORT = """
 - id: report
   kind: obligation
@@ -322,6 +330,12 @@ def test_solidity_versions_agree_with_norms_eval(second, tmp_path):
     runs = [V.sol_run_versions(t, r.get("quantities", [])) for t, r in zip(traces, refs)]
     raw = S.run_evm(compiled, f"Monitor.sol:{monitor_name(c.id)}", runs, tmp_path,
                     ctor_args=2, ids=True)
+    assert S.compare_versions(refs, V.sol_results_versions(raw, runs)) == []
+    # the shared form (--shared-model) gives the same
+    from tests.test_norms_monitor_shared import _shared_versions_compiled
+    compiled, shared = _shared_versions_compiled(soses, tmp_path / "shared")
+    raw = S.run_evm(compiled, f"Monitor.sol:{monitor_name(c.id)}", runs, tmp_path / "shared",
+                    ctor_args=2, ids=True, shared=shared)
     assert S.compare_versions(refs, V.sol_results_versions(raw, runs)) == []
 
 
