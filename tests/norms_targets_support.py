@@ -57,7 +57,16 @@ def _next_deadline(eng, t: float):
     due = [t + max(x.deadline - x.elapsed(t), 0.0) for x in eng.norms
            if x.state == "active" and not x.frozen and x.deadline is not None
            and x.d.kind in ("obligation", "prohibition", "permission") and x.elapsed(t) <= x.deadline + 1e-9]
+    due += _after_periods(eng, t)
     return _round(min(due)) if due else None
+
+
+def _after_periods(eng, t) -> list:
+    """The deadlines of the suspended obligations and prohibitions whose
+    suspension has a period (effects.for): that long after the period."""
+    return [x.resume_at + max(x.deadline - x.elapsed(t), 0) for x in eng.norms
+            if x.state == "suspended" and x.resume_at is not None and not x.frozen
+            and x.deadline is not None and x.d.kind in ("obligation", "prohibition")]
 
 
 def _round(x):
@@ -223,6 +232,7 @@ def _regime_deadline(eng, o):
     due = [c + max(x.deadline - x.elapsed(c), 0) for x in eng.norms
            if x.state == "active" and not x.frozen and x.deadline is not None
            and x.d.kind in ("obligation", "prohibition", "permission") and x.elapsed(c) <= x.deadline]
+    due += _after_periods(eng, c)
     return _round(min(due) - c + o.t) if due else None
 
 

@@ -43,7 +43,8 @@ from cadl.parser import parse, parse_file
 
 from tests import norms_targets_support as S
 from tests.test_norms_monitor import (
-    _HOSTILE_TRACE, _PAYLOADS, _RICH, _ROBOT, EXAMPLE, RICH, _hostile_sos, _random_trace,
+    _HOSTILE_TRACE, _PAYLOADS, _RICH, _ROBOT, _SUSPEND_FOR, EXAMPLE, RICH, SUSPEND_FOR,
+    _hostile_sos, _random_trace,
 )
 
 ROOT = Path(__file__).parent.parent
@@ -530,7 +531,8 @@ def test_opa_example_traces(tmp_path):
     assert S.compare(refs, got) == []
 
 
-RANDOM = [("robot_delivery", EXAMPLE, _ROBOT, 20261121), ("rich", RICH, _RICH, 20261122)]
+RANDOM = [("robot_delivery", EXAMPLE, _ROBOT, 20261121), ("rich", RICH, _RICH, 20261122),
+          ("suspend_for", SUSPEND_FOR, _SUSPEND_FOR, 20261207)]
 
 
 def _seen(refs: list) -> dict:
@@ -571,6 +573,8 @@ def test_opa_random_traces(name, path, vocab, seed, tmp_path, monkeypatch):
     assert seen["violations"] and seen["prefix"]
     if name == "rich":
         assert "suspended" in seen["states"] and seen["unauthorised"]
+    if name == "suspend_for":
+        assert "suspended" in seen["states"]
 
 
 @needs_opa

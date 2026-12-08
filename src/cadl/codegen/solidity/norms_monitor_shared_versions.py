@@ -961,7 +961,8 @@ def generate_shared_versions(sos: SoSDefinition, contract: ContractDef, versions
     CadlNormsMonitorFactory, whose create(reporter, orchestrator) creates
     the monitor of an instance."""
     from . import norms_monitor_sol as M
-    from .norms_monitor_shared import shared_runtime
+    from .norms_monitor_shared import refuse_periods, shared_runtime
+    refuse_periods([c for v in [sos, *versions] for c in v.contracts if c.id == contract.id])
     sol_name = name or M.monitor_name(contract.id)
     text = M.generate_norms_monitor_sol_versions(sos, contract, versions, sol_name, check=False)
     regimes = " is CadlNormsMonitorRegimesVersions {" in text
