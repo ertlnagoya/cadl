@@ -71,9 +71,8 @@ def main(argv: list[str] | None = None) -> int:
                              help="solidity: the model of a norms monitor is written once, in "
                                   "data contracts, and each contract instance is a clone made by "
                                   "CadlNormsMonitorFactory.create(reporter) (create(reporter, "
-                                  "orchestrator) with regimes), which keeps only its state "
-                                  "(contracts without versions; with versions they get the "
-                                  "monitor per instance)")
+                                  "orchestrator) with regimes or versions), which keeps only its "
+                                  "state")
 
     # agents-decide command
     decide_cmd = subparsers.add_parser(
@@ -1123,8 +1122,6 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
         elif target == "solidity":
             from .codegen.solidity.norms_monitor_sol import size_report
             print(f"    {size_report(m['text'])}")
-            if args.shared_model:
-                print("    (per instance: the shared model covers contracts without versions)")
     if any("part" in m for m in listed):
         print("  A contract split into parts: give every part the same observations "
               "(the lifecycle state included); each part decides its own norms")

@@ -2,8 +2,8 @@
 
 Status: being implemented on branch `claude/solidity-monitor-scale-64819a`
 (item 7, option B of the IW3IP combo study). The shared form covers the
-monitor without versions, with or without regimes; versions are listed
-under "Steps".
+monitor without versions, with or without regimes, and the monitor with
+versions, with or without regimes (see "Versions").
 
 ## Problem
 
@@ -293,6 +293,92 @@ per-instance form (`test_regime_targets.py`) on the shared form against
 the reference, and check that only the orchestrator sets a regime, and
 only one of the file.
 
+## Versions
+
+A contract that follows the versions of a run (K.11; `--version OTHER`)
+gets the versions part of the per-instance monitor
+(`norms_monitor_versions.sol`): the constructor fills the definitions of
+the contract in every version, one version after the other, and an
+instance has its own list of norms, each with the definition it follows,
+and its own items; when a version takes effect, the amendment of F.6
+rebuilds the lists. In the shared form
+(`norms_monitor_shared_versions.py`):
+
+- the definitions of every version are the norms, terms, rules and items
+  of the model, as without versions. Kind 17 holds the versions: their
+  names, transitional rules (keep, switch, switch with in_states), the
+  first definition of a norm, item and rule of each, and their
+  in_states. Kind 18 holds, per definition of a norm, one record of one
+  size (`VDef`): the slot of its temporal content (that of the same norm
+  in an earlier version when the content is the same text, so that F.6
+  keeps its candidates), its on_amendment, and the numbers of its id, of
+  the norm a transform activates and of its reparation. The numbers are
+  only compared with each other, so the model needs no hash of an id;
+- norm i of an instance follows definition `dbase + i`, where `dbase` is
+  the first definition of the version it started with or was last
+  amended to, unless bit 11 of its bits is set: then `dpx[i]` holds it.
+  The first observation writes no word per norm (the list is its length
+  and `dbase`); an amendment writes `dpx` only for a norm kept from an
+  older version. The operators of a temporal content are kept per slot;
+  everything the per-instance form reads as `normDefs[dp[i]]` and
+  `windows[sl[dp[i]]]` the shared form reads as `mhead(ndef(i))` and
+  `windows[nslot(i)]`;
+- an item has its definition, start, identity and whether an amendment
+  closed it in one word; the model keeps the texts of the items, which
+  an amendment compares;
+- `CadlNormsVersions` (a library, about 18 KB) plans the versions before
+  an observation (only when the version in force changed or a switch
+  waits), amends the instance (the rules of F.6, as in the per-instance
+  form), and gives the marks and changes by id when an amendment changed
+  the lists; otherwise the implementation reports the changes by index,
+  as without versions;
+- the factory creates a clone with `create(reporter, orchestrator)`;
+  only the orchestrator calls `setVersion`.
+
+The implementation is at most 20.7 KB (solc 0.8.24 and 0.8.37, 1 and 200
+runs, plus the table `croot`). The tests run the random runs of versions
+of the per-instance form (`test_version_targets.py`, with and without
+changes of the items) against the reference, check the orchestrator, and
+compare the chain of commitments with that of the per-instance form. On
+the two versions of `examples/amendment_norms_v1.cadl` an instance with
+five observations (one of them amended by switch with in_states) costs
+2.7M gas, the clone 0.22M, instead of 11.3M per instance, the deployment
+8.1M; the model, implementation and factory take about 11M once.
+
+### Versions with regimes
+
+A run whose versions have regimes (K.11, "Versions and regimes") gets the
+part of `norms_monitor_regimes_versions.sol`: the regime is current before
+the versions take effect, the contract is in force by the bindings of the
+version in force, a version that takes effect while the contract is out
+of force still reaches the instance and amends it at the next
+observation in force (or at its end), and a regime current at some
+observation must be a regime of every version used. In the shared form:
+
+- kind 16 holds, per version, its initial regime, its regimes and
+  whether each has the contract out of force;
+- the state of the regimes (the current regime, the clock out of force,
+  the versions used and the regimes seen, the lifecycle state the
+  instance saw last) is in the Monitor, so that `CadlNormsVersions`
+  reads it: `enter` (the regime and the clock of an observation; the
+  model is read only when the version or the regime changed),
+  `setRegime` and `settleOut` (the settlement out of force, after the
+  amendments that waited) are there, and the implementation keeps
+  `observe`, `finish` and `nextDeadline` as thin wrappers;
+- the regime edits of the base (times of the trace in the events, the
+  observation word, `CadlNormsItems.hold`) are those of the shared form
+  with regimes (`regime_edits`).
+
+The implementation is at most 22.8 KB and `CadlNormsVersions` at most
+23.0 KB (solc 0.8.24 and 0.8.37, 1 and 200 runs). The tests run the random
+runs of versions with regimes of the per-instance form against the
+Python monitor with run_versions, check the orchestrator, and compare
+the chain of commitments with that of the per-instance form. With the
+regime STORM (which suspends the contract) in both versions of
+`examples/amendment_norms_v1.cadl`, an instance with five observations,
+one out of force and one amended, costs 2.9M gas, the clone 0.22M,
+instead of 13.0M per instance, the deployment 9.4M.
+
 ## Steps
 
 1. Plain monitor (no regimes, no versions): data contracts,
@@ -303,7 +389,10 @@ only one of the file.
    "Regimes").
 3. Versions: the definitions of all versions are already one list; the
    version tables (`idh`, the ranges, the transitional rules) move into
-   the model (kinds 17 and later).
-4. Retire the per-instance form once the shared form covers the four
+   the model (kinds 17 and 18). Done, without regimes (see "Versions").
+4. Versions with regimes: the regimes of every version in the model
+   (kind 16), the state and logic of the regimes in `CadlNormsVersions`.
+   Done (see "Versions with regimes").
+5. Retire the per-instance form once the shared form covers the four
    variants (or keep it for small contracts, where it is simpler to
    deploy).

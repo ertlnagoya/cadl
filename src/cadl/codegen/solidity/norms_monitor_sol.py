@@ -1198,7 +1198,8 @@ VERSIONS_LIBRARIES = {"CadlNormsItems": 2550, "CadlNormsVersions": 13700}
 
 def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDef,
                                         versions: list, name: str | None = None,
-                                        creation_gas_limit: int | None = None) -> str:
+                                        creation_gas_limit: int | None = None,
+                                        check: bool = True) -> str:
     """The Solidity monitor of one contract that follows the versions of a
     run (Appendix K, K.11): `sos` and `versions` (parsed files) are the
     versions; they form one sequence by previous:. The orchestrator sets the
@@ -1423,5 +1424,6 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
         "",
     ]
     text = "\n".join(lines)
-    check_limits(text, creation_gas_limit)
+    if check:
+        check_limits(text, creation_gas_limit)
     return text
