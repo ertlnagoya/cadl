@@ -345,9 +345,9 @@ def test_evm_versions_orchestrator(tmp_path):
     assert "comes before the version in force" in raw[3][1]["error"]
 
 
-def test_versions_with_regimes_stay_per_instance():
-    """A run whose versions have regimes gets the monitor per instance, also
-    with `shared`; one without them gets the shared model."""
+def test_versions_with_regimes_are_shared():
+    """A run of versions gets the shared model with `shared`, also when its
+    versions have regimes."""
     from cadl.codegen import norms_monitors
     from cadl.parser import parse
     from tests.test_regime_runtime import _with_regimes
@@ -358,7 +358,42 @@ def test_versions_with_regimes_stay_per_instance():
     assert "// 1, 2; with a shared model" in m["text"]
     a = parse(_with_regimes(ex / "amendment_norms_v1.cadl", "DELIVERY_SLA"))
     [m] = norms_monitors(a, "solidity", [v2], shared=True)
-    assert not m["shared"] and " is CadlNormsMonitorRegimesVersions {" in m["text"]
+    assert m["shared"] and "function setRegime(" in m["text"] and "function setVersion(" in m["text"]
+
+
+@needs_evm
+@pytest.mark.parametrize("seed", [3637, 3643])
+def test_evm_versions_with_regimes(seed, tmp_path):
+    """Versions whose regime bindings take the contract out of force (K.11,
+    "Versions and regimes"), the regimes of every version in the model:
+    against the norms monitor of the Python target with run_versions,
+    observation by observation, as for the monitor per instance."""
+    from tests import versions_targets_support as V
+    from tests.test_version_targets import _early_end
+    rng = random.Random(seed)
+    seen = {"traces": 0, "out": 0, "switched": 0}
+    for r in range(_count(3)):
+        soses, texts, rules = V.make_run(rng, regimes=True, items=r % 2 == 1)
+        c = soses[0].contracts[0]
+        traces = []
+        for _ in range(12):
+            lines = [l for l in _random_trace(rng, _ROBOT) if l.strip()][:S.MAX_STEPS]
+            lines = V.with_regimes(rng, V.with_versions(rng, lines, len(soses)))
+            lines = _early_end(rng, lines, strings=True)
+            if S.scalar_values(lines) and S.six_decimals(lines):
+                traces.append(lines)
+        mod, models = V.python_monitor(soses, tmp_path / f"r{r}", f"pm_svr_{seed}_{r}")
+        refs = [V.reference_monitor(mod, models, t) for t in traces]
+        compiled, shared = _shared_versions_compiled(soses, tmp_path / f"r{r}")
+        runs = [V.sol_run_versions(t, ref.get("quantities", [])) for t, ref in zip(traces, refs)]
+        raw = S.run_evm(compiled, f"Monitor.sol:{monitor_name(c.id)}", runs, tmp_path / f"r{r}",
+                        ctor_args=2, ids=True, shared=shared)
+        bad = V.compare_never(refs, V.sol_results_versions(raw, runs))
+        assert bad == [], (texts, traces[bad[0][0]], bad[0])
+        seen["traces"] += len(traces)
+        seen["out"] += sum(1 for x in refs if x.get("out"))
+        seen["switched"] += sum(1 for x in refs if x.get("follows"))
+    assert seen["out"] > seen["traces"] // 4 and seen["switched"] > 0
 
 
 def test_cli_shared_model_with_versions(tmp_path):
@@ -376,17 +411,21 @@ def test_cli_shared_model_with_versions(tmp_path):
 
 
 @needs_evm
-def test_evm_versions_same_commitments_as_per_instance(tmp_path, monkeypatch):
+@pytest.mark.parametrize("regimes", [False, True], ids=["versions", "versions_regimes"])
+def test_evm_versions_same_commitments_as_per_instance(regimes, tmp_path, monkeypatch):
     """With versions, the norms of an instance follow their definitions
     (dbase, dpx) and its items carry theirs, but the state hash is the one
-    of the monitor per instance: the same chain of commitments."""
+    of the monitor per instance: the same chain of commitments, also with
+    regimes."""
     from cadl.codegen.solidity.norms_monitor_sol import generate_norms_monitor_sol_versions
     from tests import versions_targets_support as V
     from tests.test_version_targets import _traces
     rng = random.Random(3641)
-    soses, texts, rules = V.make_run(rng, items=True)
+    soses, texts, rules = V.make_run(rng, items=True, regimes=regimes)
     traces = [t for t in _traces(rng, _count(8), len(soses), strings=True)
               if S.scalar_values(t) and S.six_decimals(t)]
+    if regimes:
+        traces = [V.with_regimes(rng, t) for t in traces]
     runs = [V.sol_run_versions(t, []) for t in traces]
     c = soses[0].contracts[0]
     name = monitor_name(c.id)
@@ -399,3 +438,27 @@ def test_evm_versions_same_commitments_as_per_instance(tmp_path, monkeypatch):
     ca, cb = _chains(a), _chains(b)
     assert sum(len(x) for x in ca) > 10
     assert ca == cb
+
+
+@needs_evm
+def test_evm_versions_with_regimes_orchestrator(tmp_path):
+    """With versions and regimes, only the orchestrator sets the regime, and
+    only to a regime of a version of the run."""
+    from cadl.parser import parse
+    from tests import versions_targets_support as V
+    from tests.test_regime_runtime import _with_regimes
+    ex = Path(__file__).parent.parent / "examples"
+    a = parse(_with_regimes(ex / "amendment_norms_v1.cadl", "DELIVERY_SLA"))
+    v2 = parse_file(ex / "amendment_norms_v2.cadl")
+    c = a.contracts[0]
+    compiled, shared = _shared_versions_compiled([a, v2], tmp_path)
+    first = json.dumps({"t": 0, "bindings": {"i": 2}})
+    good = V.sol_run_versions([first, json.dumps({"t": 5, "regime": "STORM"})], [])
+    other = json.loads(json.dumps(good))
+    other["steps"][1]["regime_as"] = 1
+    unknown = V.sol_run_versions([first, json.dumps({"t": 5, "regime": "FOG"})], [])
+    raw = S.run_evm(compiled, f"Monitor.sol:{monitor_name(c.id)}", [good, other, unknown],
+                    tmp_path, ctor_args=2, ids=True, shared=shared)
+    assert all("error" not in x for x in raw[0])
+    assert "only the orchestrator" in raw[1][1]["error"]
+    assert "regime of a version of the run" in raw[2][1]["error"]

@@ -13,8 +13,8 @@ two forms monitor the same model. The base contract of the shared form is
 the base of the per-instance form with the edits of `_SHARED_EDITS`.
 
 The monitor of a contract without versions, with or without regimes
-(the regimes are in the model, see `shared_regimes`); with versions, see
-norms_monitor_shared_versions.
+(the regimes are in the model, see `shared_regimes`); with versions, with
+or without regimes, see norms_monitor_shared_versions.
 """
 
 from __future__ import annotations
@@ -293,16 +293,22 @@ def model_of(text: str) -> dict:
             md["regimes"][1].append(_value(a[0]))
             md["regimes"][2].append(_value(a[1]))
         elif (a := _call(line, "_version")) is not None:
-            if len(a) != 2:
-                raise NormsTargetUnsupported([
-                    "the shared model covers versions without regimes; the monitor of versions "
-                    "with regimes is per instance"])
             vs = md["versions"] = md["versions"] or {"names": [], "rules": [], "bounds": [], "states": []}
+            if len(a) == 3:
+                # with regimes: the initial regime of the version, its regimes
+                # and whether each has the contract out of force
+                vr = md["vregimes"] = md.get("vregimes") or [[], [], []]
+                vr[0].append(_value(a[2]))
+                vr[1].append([])
+                vr[2].append([])
             vs["names"].append(_value(a[0]))
             vs["rules"].append(_value(a[1]))
             vs["states"].append([])
             vs["bounds"].append([len(md["norms"]), len(md["assume"]), len(md["guarantee"]),
                                  len(md["rules"])])
+        elif (a := _call(line, "_versionRegime")) is not None:
+            md["vregimes"][1][-1].append(_value(a[0]))
+            md["vregimes"][2][-1].append(_value(a[1]))
         elif (a := _call(line, "_versionState")) is not None:
             md["versions"]["states"][-1].append(_value(a[0]))
         elif _call(line, "_versionsEnd") is not None:
@@ -321,7 +327,7 @@ def model_of(text: str) -> dict:
         else:
             raise NormsTargetUnsupported([
                 f"the shared model does not read the statement {line!r} of the constructor "
-                f"(cadl 0.3.55 covers versions without regimes)"])
+                f"(cadl 0.3.55)"])
     return md
 
 
@@ -362,6 +368,9 @@ def records(md: dict) -> list[list[bytes]]:
                       if i in md["general"] else b"" for i in range(n)]
     if md["regimes"] is not None:
         out[K_REGIMES] = [abi_encode(["string", ("array", "string"), ("array", "bool")], md["regimes"])]
+    if md.get("vregimes") is not None:
+        out[K_REGIMES] = [abi_encode([("tuple", [("array", "string"), ("array", ("array", "string")),
+                                                 ("array", ("array", "bool"))])], [md["vregimes"]])]
     if vs is not None:
         b = vs["bounds"]
         out[K_VERSIONS] = [abi_encode([VERSIONS], [[vs["names"], vs["rules"]]
@@ -1129,8 +1138,11 @@ _HOLD = """    function hold(Monitor storage m, ValIn[] calldata values, bool ha
 """
 
 
-def shared_regimes(t: str) -> str:
-    """The shared base `t` with the regimes (see _REGIMES)."""
+def regime_edits(t: str) -> str:
+    """The edits of the shared base `t` that the regimes need (times of the
+    trace in the events and observations, observeCore, finishCore and
+    nextDeadlineCore, and CadlNormsItems.hold); shared_regimes, and with
+    versions norms_monitor_shared_versions."""
     from . import norms_monitor_sol as M
     for old, new in M._REGIME_EDITS:
         if "obsT" in old:
@@ -1143,11 +1155,16 @@ def shared_regimes(t: str) -> str:
             new = "string memory before = n == 0 && bytes(m.lc).length == 0 ? mheader(m.data).lcInitial : m.lc;"
         t = _one(t, old, new)
     t = _one(t, "opush(m.data, n, t, t, before);", "opush(m.data, n, t, t + m.shift, before);")
+    return _one(t, "library CadlNormsItems {\n", "library CadlNormsItems {\n" + _HOLD)
+
+
+def shared_regimes(t: str) -> str:
+    """The shared base `t` with the regimes (see _REGIMES)."""
+    t = regime_edits(t)
     t = _one(t, "    // =========================================================================\n"
                 "    // The instance (cadl 0.3.55)",
              _REGIMES + "    // =========================================================================\n"
                         "    // The instance (cadl 0.3.55)")
-    t = _one(t, "library CadlNormsItems {\n", "library CadlNormsItems {\n" + _HOLD)
     t = _one(t, "    function initialize(address reporter_, address[] calldata model_) external {\n",
              "    function initialize(address reporter_, address orchestrator_, address[] calldata model_) external {\n")
     t = _one(t, "        m.hasGeneral = h.hasGeneral;\n", "        m.hasGeneral = h.hasGeneral;\n        initRegimes(orchestrator_);\n")
@@ -1469,8 +1486,8 @@ def generate_shared(sos: SoSDefinition, contract: ContractDef, name: str | None 
 
 
 # Upper estimates of the runtime code of the implementation (bytes), without
-# and with regimes, and with versions (norms_monitor_shared_versions; the
-# amendments in CadlNormsVersions): measured with solc 0.8.24 and 0.8.37, 1 and 200 runs
+# and with regimes, with versions (norms_monitor_shared_versions; the
+# amendments in CadlNormsVersions), and with both: measured with solc 0.8.24 and 0.8.37, 1 and 200 runs
 # (with record and the copies of the operators in the libraries), plus
 # about 0.5 %; and per line of `croot` (the compiled roots of 32 node ids,
 # up to the last one), which the implementation reads (evalTruth) and
@@ -1478,6 +1495,7 @@ def generate_shared(sos: SoSDefinition, contract: ContractDef, name: str | None 
 SHARED_RUNTIME = 19250
 SHARED_REGIMES_RUNTIME = 22800
 SHARED_VERSIONS_RUNTIME = 20700
+SHARED_REGIMES_VERSIONS_RUNTIME = 22900
 CROOT_LINE = 88
 
 
@@ -1485,8 +1503,9 @@ def shared_runtime(text: str) -> int:
     """The estimate of the runtime code of the implementation of `text`."""
     i = text.find("\nfunction croot(uint256 id)")
     lines = text[i:text.index("\n}\n", i)].count("if (id < ") if i >= 0 else 0
-    base = (SHARED_REGIMES_RUNTIME if "function setRegime(" in text
-            else SHARED_VERSIONS_RUNTIME if "function setVersion(" in text else SHARED_RUNTIME)
+    regimes, versions = "function setRegime(" in text, "function setVersion(" in text
+    base = (SHARED_REGIMES_VERSIONS_RUNTIME if regimes and versions else SHARED_REGIMES_RUNTIME if regimes
+            else SHARED_VERSIONS_RUNTIME if versions else SHARED_RUNTIME)
     return base + CROOT_LINE * lines
 
 

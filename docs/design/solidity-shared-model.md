@@ -3,7 +3,7 @@
 Status: being implemented on branch `claude/solidity-monitor-scale-64819a`
 (item 7, option B of the IW3IP combo study). The shared form covers the
 monitor without versions, with or without regimes, and the monitor with
-versions (see "Versions"); versions with regimes stay per instance.
+versions, with or without regimes (see "Versions").
 
 ## Problem
 
@@ -345,11 +345,39 @@ five observations (one of them amended by switch with in_states) costs
 2.7M gas, the clone 0.22M, instead of 11.3M per instance, the deployment
 8.1M; the model, implementation and factory take about 11M once.
 
-Versions with regimes keep the monitor per instance: the regime part
-(about 3.5 KB) and the versions (about 1.4 KB) together would put the
-implementation at about 24 KB, at the limit of EIP-170, before the part
-that combines them (`norms_monitor_regimes_versions.sol`); more code would
-have to move to the libraries first.
+### Versions with regimes
+
+A run whose versions have regimes (K.11, "Versions and regimes") gets the
+part of `norms_monitor_regimes_versions.sol`: the regime is current before
+the versions take effect, the contract is in force by the bindings of the
+version in force, a version that takes effect while the contract is out
+of force still reaches the instance and amends it at the next
+observation in force (or at its end), and a regime current at some
+observation must be a regime of every version used. In the shared form:
+
+- kind 16 holds, per version, its initial regime, its regimes and
+  whether each has the contract out of force;
+- the state of the regimes (the current regime, the clock out of force,
+  the versions used and the regimes seen, the lifecycle state the
+  instance saw last) is in the Monitor, so that `CadlNormsVersions`
+  reads it: `enter` (the regime and the clock of an observation; the
+  model is read only when the version or the regime changed),
+  `setRegime` and `settleOut` (the settlement out of force, after the
+  amendments that waited) are there, and the implementation keeps
+  `observe`, `finish` and `nextDeadline` as thin wrappers;
+- the regime edits of the base (times of the trace in the events, the
+  observation word, `CadlNormsItems.hold`) are those of the shared form
+  with regimes (`regime_edits`).
+
+The implementation is at most 22.8 KB and `CadlNormsVersions` at most
+23.0 KB (solc 0.8.24 and 0.8.37, 1 and 200 runs). The tests run the random
+runs of versions with regimes of the per-instance form against the
+Python monitor with run_versions, check the orchestrator, and compare
+the chain of commitments with that of the per-instance form. With the
+regime STORM (which suspends the contract) in both versions of
+`examples/amendment_norms_v1.cadl`, an instance with five observations,
+one out of force and one amended, costs 2.9M gas, the clone 0.22M,
+instead of 13.0M per instance, the deployment 9.4M.
 
 ## Steps
 
@@ -362,8 +390,9 @@ have to move to the libraries first.
 3. Versions: the definitions of all versions are already one list; the
    version tables (`idh`, the ranges, the transitional rules) move into
    the model (kinds 17 and 18). Done, without regimes (see "Versions").
-4. Versions with regimes: move more of the implementation to the
-   libraries, then the regime state of every version into the model.
+4. Versions with regimes: the regimes of every version in the model
+   (kind 16), the state and logic of the regimes in `CadlNormsVersions`.
+   Done (see "Versions with regimes").
 5. Retire the per-instance form once the shared form covers the four
    variants (or keep it for small contracts, where it is simpler to
    deploy).

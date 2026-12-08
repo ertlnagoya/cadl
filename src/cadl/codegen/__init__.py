@@ -112,9 +112,8 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
     `shared` (Solidity, from cadl 0.3.55): the monitor of a contract has a
     shared model (data contracts, an implementation and
     CadlNormsMonitorFactory, whose clones are the monitors of the
-    instances; docs/design/solidity-shared-model.md), also with versions
-    unless a version has regimes; its entry has ``"shared": True``. Other
-    contracts get the monitor per instance. A shared model is not split by `split` "auto": its creation
+    instances; docs/design/solidity-shared-model.md), with or without
+    regimes and versions; its entry has ``"shared": True``. A shared model is not split by `split` "auto": its creation
     does not grow with the model."""
     from ..norms import norms_declared
     from .norms_ir import NormsTargetUnsupported, check_versions, unsupported_items
@@ -188,13 +187,8 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
 
 def _shareable(sos: SoSDefinition, contract, versions: list) -> bool:
     """Whether the shared model covers the monitor of the contract (cadl
-    0.3.55: one without versions, with or without regimes, and one with
-    versions none of which has regimes)."""
-    if not versions:
-        return True
-    from .solidity.norms_monitor_sol import versions_chain
-    chain, _ = versions_chain([sos, *versions], contract.id)
-    return all(info.regimes is None for info in chain.infos)
+    0.3.55: every monitor, with or without regimes and versions)."""
+    return True
 
 
 def _solidity_parts(sos: SoSDefinition, contract, versions: list, split: str,

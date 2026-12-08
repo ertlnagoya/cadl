@@ -15,7 +15,7 @@ its bits is set; its temporal content keeps its candidates in the slot of
 the definition, which the definitions of a norm with the same content
 share across versions. The amendments are those of the per-instance
 monitor (CadlNormsVersions); NormChanged, ItemChanged, the verdicts and the
-commitments are the same.
+commitments are the same. Versions with regimes: see _RV_STATE.
 """
 
 from __future__ import annotations
@@ -23,9 +23,8 @@ from __future__ import annotations
 import re
 
 from ...ast_nodes import ContractDef, SoSDefinition
-from ..norms_ir import NormsTargetUnsupported
 from .norms_monitor_shared import (
-    _one, blob, chunks, data_contract, fixed_bases, model_of, records, shared_base,
+    _one, blob, chunks, data_contract, fixed_bases, model_of, records, regime_edits, shared_base,
 )
 from .norms_monitor_compiled import compiled, compiled_terms
 
@@ -99,13 +98,18 @@ library CadlNormsVersions {
     /// with (the first observation), or the versions it is amended to at
     /// this observation, from the lifecycle state before it.
     function plan(Monitor storage m) public {
-        MVersions memory vs = mversions(m.data);
         if (m.observations == 0) {
-            start(m, vs, m.vin);
+            start(m, mversions(m.data), m.vin);
             return;
         }
-        uint256 k = m.vin;
-        bytes32 h = keccak256(bytes(m.lc));
+        track(m, m.vin, keccak256(bytes(m.lc)));
+    }
+
+    /// Version k is in force at an observation of a started instance whose
+    /// lifecycle state (as the instance sees it) has the hash h: the
+    /// versions it is amended to are added to vpath (norms_eval.VersionTracker).
+    function track(Monitor storage m, uint256 k, bytes32 h) public {
+        MVersions memory vs = mversions(m.data);
         if (m.vpendSet && inStates(vs, m.vpend, h)) {
             m.vpath.push(m.vpend);
             m.vfol = m.vpend;
@@ -507,6 +511,16 @@ _VITEMS = """    /// assume: before guarantee: (an assumption that fails excuses
 }
 """
 
+MVREGIMES = """/// The regimes of the versions: the initial regime of each ("" for a version
+/// without regimes:), its regimes and whether each has the contract out of force.
+struct MVRegimes { string[] initials; string[][] names; bool[][] outs; }
+
+function mvregimes(EvalData storage data) view returns (MVRegimes memory) {
+    return abi.decode(mrec(data, 16, 0), (MVRegimes));
+}
+
+"""
+
 # The interface of the versions (as norms_monitor_versions.sol).
 _VCONTRACT = r"""    // =========================================================================
     // Versions of a run (K.11; F.6), as in norms_monitor_versions.sol; the
@@ -546,8 +560,251 @@ _VCONTRACT = r"""    // ========================================================
 """
 
 
-def shared_versions(t: str) -> str:
-    """The shared base `t` (shared_base) with the versions of a run."""
+# Versions with regimes (K.11, "Versions and regimes"), as
+# norms_monitor_regimes_versions.sol: the regimes of every version are in the
+# model (kind 16: the initial regime of each version, its regimes and whether
+# each has the contract out of force); the state of the regimes is in the
+# Monitor (so that CadlNormsVersions reads it), and the regime, the clock and
+# the settlement out of force are in CadlNormsVersions.
+_RV_STATE = """    // --- versions with regimes (see CadlNormsVersions.enter)
+    string regime;                     // the current regime ("" for a run in no regime)
+    bool regimeSet;                    // setRegime was called
+    bool stepped;                      // an observation of the instance has been made
+    bool isOut;                        // the contract is not in force since outSince
+    bool held;                         // the last observation was left out
+    bool hasTraceT;
+    bool rout;                         // the contract is out of force in rkey
+    int96 offset;                      // time not in force, before outSince
+    int96 outSince;
+    int96 traceT;
+    uint64 vk;                         // the version in force at the last observation
+    uint256 usedVersions;              // the versions in force at some observation, a bit each
+    bytes32 frozen;                    // the lifecycle state the instance saw last
+    bytes32 rkey;                      // keccak256(version, regime hash) of the last observation
+    bytes32[] seenRegimes;             // the regimes current at some observation
+"""
+
+_RV_LIB = """
+    // --- versions with regimes (K.11, "Versions and regimes"; A.7.1)
+
+    function regimeOf(MVRegimes memory rg, uint256 v, bytes32 h) internal pure returns (bool) {
+        if (bytes(rg.initials[v]).length == 0 && h == keccak256("")) return true;
+        for (uint256 j = 0; j < rg.names[v].length; j++) if (keccak256(bytes(rg.names[v][j])) == h) return true;
+        return false;
+    }
+
+    function outOf(MVRegimes memory rg, uint256 v, bytes32 h) internal pure returns (bool) {
+        for (uint256 j = 0; j < rg.names[v].length; j++) {
+            if (keccak256(bytes(rg.names[v][j])) == h) return rg.outs[v][j];
+        }
+        return false;
+    }
+
+    /// The regime that is current from the next observation on (A.7.1).
+    function setRegime(Monitor storage m, string calldata r) public {
+        MVRegimes memory rg = mvregimes(m.data);
+        bytes32 h = keccak256(bytes(r));
+        bool found = false;
+        for (uint256 v = 0; v < rg.names.length && !found; v++) {
+            for (uint256 j = 0; j < rg.names[v].length; j++) if (keccak256(bytes(rg.names[v][j])) == h) found = true;
+        }
+        require(found, "'regime' must name a regime of a version of the run");
+        m.regime = r;
+        m.regimeSet = true;
+    }
+
+    /// The regime and the version of an observation at time t: whether the
+    /// contract is in force, and the clock of the contract.
+    function enter(Monitor storage m, int256 t) public returns (bool inF, int256 c) {
+        uint256 k = m.vin;
+        MVRegimes memory rg;
+        bool read = false;
+        if (!m.stepped) {
+            m.stepped = true;
+            rg = mvregimes(m.data);
+            read = true;
+            if (!m.regimeSet) m.regime = rg.initials[k];
+        }
+        m.vk = uint64(k);
+        bytes32 rh = keccak256(bytes(m.regime));
+        bytes32 key = keccak256(abi.encode(k, rh));
+        if (key != m.rkey) {
+            if (!read) rg = mvregimes(m.data);
+            checkRun(m, rg, k, rh);
+            m.rkey = key;
+            m.rout = outOf(rg, k, rh);
+        }
+        inF = !m.rout;
+        if (inF) {
+            if (m.isOut) { m.offset += int96(t - m.outSince); m.isOut = false; }
+            c = t - m.offset;
+        } else {
+            if (!m.isOut) { m.outSince = int96(t); m.isOut = true; }
+            c = m.outSince - m.offset;
+        }
+        m.shift = t - c;
+    }
+
+    /// A regime current at some observation is a regime of every version in
+    /// force at some observation (K.11).
+    function checkRun(Monitor storage m, MVRegimes memory rg, uint256 k, bytes32 rh) internal {
+        bool fresh = true;
+        for (uint256 j = 0; j < m.seenRegimes.length; j++) if (m.seenRegimes[j] == rh) fresh = false;
+        if (fresh) m.seenRegimes.push(rh);
+        if (m.usedVersions >> k & 1 == 0) { m.usedVersions |= 1 << k; fresh = true; }
+        if (!fresh) return;
+        for (uint256 v = 0; v < rg.names.length; v++) {
+            if (m.usedVersions >> v & 1 == 0) continue;
+            for (uint256 j = 0; j < m.seenRegimes.length; j++) {
+                require(regimeOf(rg, v, m.seenRegimes[j]),
+                        "a regime of a run with versions must be a regime of every version that the run uses (Appendix K, K.11)");
+            }
+        }
+    }
+
+    /// The settlement (F.5, item 6) at an observation at which the
+    /// contract is not in force: the amendments that waited for it first,
+    /// then nothing else of the observation applies.
+    function settleOut(Monitor storage m, int256 c) public {
+        uint256 n = m.observations;
+        if (n == 0) start(m, mversions(m.data), m.vin);
+        VMarks memory before = marks(m);
+        string memory st = n == 0 && bytes(m.lc).length == 0 ? mheader(m.data).lcInitial : m.lc;
+        opush(m.data, n, c, c + m.shift, st);
+        m.observations = uint64(n + 1);
+        m.lastT = int96(c);
+        m.hasLastT = true;
+        if (n == 0) {
+            for (uint256 i = 0; i < m.recs.length; i++) {
+                NormHead memory d = mhead(m.data, ndef(m, i));
+                if (d.trigger < 0 && !d.target) setSt(m, i, ACTIVE, n, c);
+            }
+        } else if (m.vpath.length > 0) {
+            amendPath(m, n, c);
+        }
+        // the norms that the amendment violated: reported, without
+        // reparation or transition (the instance ends here)
+        if (m.amendViolated.length > 0) {
+            uint256[] memory v = first(m, new uint256[](0));
+            for (uint256 i = 0; i < v.length; i++) CadlNormsActs.onViolation(m, v[i], n, c, false);
+        }
+        CadlNormsActs.settle(m, n, c);
+        m.ended = true;
+        CadlNormsItems.finish(m, true);
+        changes(m, before, c);
+    }
+"""
+
+_RV_CONTRACT = r"""    // =========================================================================
+    // Versions with regimes (K.11, "Versions and regimes"; A.7.1), as in
+    // norms_monitor_regimes_versions.sol; the versions and their regimes are
+    // in the model (kinds 16, 17 and 18)
+    // =========================================================================
+
+    /// Only this address may call setRegime and setVersion.
+    address public orchestrator;
+
+    modifier onlyOrchestrator() {
+        require(msg.sender == orchestrator, "only the orchestrator");
+        _;
+        _commit();
+    }
+
+    /// The current regime ("" for a run in no regime, and before the first
+    /// observation until setRegime).
+    function regime() external view returns (string memory) { return m.regime; }
+
+    /// The regime that is current from the next observation on (A.7.1).
+    function setRegime(string calldata r) external onlyOrchestrator {
+        CadlNormsVersions.setRegime(m, r);
+    }
+
+    /// The version in force from the next observation on (K.11). Reverts for
+    /// a name that is not a version of the run, and, until the instance has
+    /// ended, for a version before the one in force at the last observation.
+    function setVersion(string calldata name) external onlyOrchestrator {
+        uint256 k = CadlNormsVersions.index(m, name);
+        require(m.ended || !m.stepped || k >= m.vk,
+                "the version comes before the version in force (Appendix K, K.11)");
+        m.vin = uint64(k);
+    }
+
+    /// The versions of the run, in the order of the sequence by previous:.
+    function versions() external view returns (string[] memory) { return CadlNormsVersions.names(m); }
+
+    /// The version in force, and the version whose contract the instance
+    /// follows (the one in force before the first observation).
+    function version() external view returns (string memory inForce, string memory follows) {
+        string[] memory names = CadlNormsVersions.names(m);
+        inForce = names[m.vin];
+        follows = names[m.observations == 0 ? m.vin : m.vfol];
+    }
+
+    /// Whether the contract is in force at the last observation.
+    function inForce() public view returns (bool) {
+        return !m.isOut;
+    }
+
+    /// The time of the last observation (seconds * SCALE); lastT() is the
+    /// clock of the contract at the last observation in force.
+    function lastTraceT() external view returns (int256) { return m.traceT; }
+
+    function observe(int256 t, ValIn[] calldata values, Msg[] calldata msgs,
+                     bool hasState, string calldata state, bool end) external onlyReporter {
+        require(t >= -MAX_T && t <= MAX_T, "'t' must be a finite number of at most 2**53 in absolute value");
+        require(!m.hasTraceT || t >= m.traceT, "time is before the previous observation");
+        m.traceT = int96(t);
+        m.hasTraceT = true;
+        if (m.ended) {
+            CadlNormsValues.checkObservation(values, msgs);
+            m.ignored += 1;
+            return;
+        }
+        (bool inF, int256 c) = CadlNormsVersions.enter(m, t);
+        // a started instance follows the versions also while not in force
+        if (m.observations > 0 && (m.vin != m.vcur || m.vpendSet)) {
+            CadlNormsVersions.track(m, m.vin, inF ? keccak256(bytes(m.lc)) : m.frozen);
+        }
+        if (inF) {
+            m.held = false;
+            observeCore(c, values, msgs, hasState, state, end);
+            m.frozen = keccak256(bytes(m.lc));
+            return;
+        }
+        // not in force: the values wait for the next observation in force
+        CadlNormsValues.checkObservation(values, msgs);
+        m.held = !CadlNormsItems.hold(m, values, hasState, state, end);
+        if (!m.held) CadlNormsVersions.settleOut(m, c);
+    }
+
+    /// The end of the instance at its last observation; when the contract
+    /// was not in force there, on the stopped clock.
+    function finish() external onlyReporter {
+        if (m.held && !m.ended) {
+            m.held = false;
+            int256 c = m.outSince - m.offset;
+            m.shift = m.traceT - c;
+            CadlNormsVersions.settleOut(m, c);
+            return;
+        }
+        finishCore();
+    }
+
+    /// As in the base; none while the contract is not in force.
+    function nextDeadline() external view returns (bool has, int256 due) {
+        if (m.isOut) return (false, 0);
+        (has, due) = nextDeadlineCore();
+        if (has) due += m.offset;
+    }
+
+"""
+
+
+def shared_versions(t: str, regimes: bool = False) -> str:
+    """The shared base `t` (shared_base) with the versions of a run; with
+    `regimes`, versions with regimes (see _RV_CONTRACT)."""
+    if regimes:
+        t = regime_edits(t)
     t = _one(t, "struct ItemRec { uint8 value; bool seen; uint8 verdict; }",
              "struct ItemRec { uint8 value; bool seen; uint8 verdict; bool closed; uint64 start; uint64 def; uint64 uid; }")
     t = _one(t, "    mapping(uint256 => uint256) sw;\n    mapping(uint256 => bool) loaded;\n}\n",
@@ -565,7 +822,7 @@ def shared_versions(t: str) -> str:
              "    uint64 uid;                        // the items created so far\n"
              "    uint256[] vpath;                   // the versions of the amendments of an observation\n"
              "    uint256[] amendViolated;           // the norms violated by the amendments (id numbers)\n"
-             "}\n")
+             + (_RV_STATE if regimes else "") + "}\n")
     # the items, by their definitions
     i = t.index("    /// assume: before guarantee:", t.index("library CadlNormsItems {"))
     j = t.index("\n}\n", i) + len("\n}\n")
@@ -578,8 +835,9 @@ def shared_versions(t: str) -> str:
              "        uint256 keep = CadlNormsItems.low(m, n);\n")
     # the version, and the amendments of the observation
     t = _one(t, "        bool endHere = CadlNormsItems.record(",
-             "        if (m.observations == 0 || m.vin != m.vcur || m.vpendSet) CadlNormsVersions.plan(m);\n"
-             "        bool endHere = CadlNormsItems.record(")
+             ("        if (m.observations == 0) CadlNormsVersions.plan(m);\n" if regimes else
+              "        if (m.observations == 0 || m.vin != m.vcur || m.vpendSet) CadlNormsVersions.plan(m);\n")
+             + "        bool endHere = CadlNormsItems.record(")
     t = _one(t, """    function runStep(uint256 n, int256 t, Msg[] calldata msgs, bool endHere) internal {
         (uint8[] memory ns, uint8[] memory nv, uint8[] memory am, uint8[] memory gm) = marks();
         step(n, t, msgs, endHere);
@@ -679,9 +937,19 @@ def shared_versions(t: str) -> str:
     # the instance: the version in force and the orchestrator
     t = _one(t, "    // =========================================================================\n"
                 "    // The instance (cadl 0.3.55)",
-             _VCONTRACT + "    // =========================================================================\n"
+             (_RV_CONTRACT if regimes else _VCONTRACT)
+             + "    // =========================================================================\n"
                           "    // The instance (cadl 0.3.55)")
-    return _one(t, "library CadlNormsItems {\n", _VLIB + "\nlibrary CadlNormsItems {\n")
+    lib = _VLIB
+    if regimes:
+        lib = _one(lib, "    uint8 internal constant A_TRANSFORM = 2;\n",
+                   "    uint8 internal constant A_TRANSFORM = 2;\n" + _RV_LIB)
+        # the times of the changes are times of the trace
+        lib = _one(lib, "    function changes(Monitor storage m, VMarks memory b, int256 t) public {\n",
+                   "    function changes(Monitor storage m, VMarks memory b, int256 t) public {\n"
+                   "        t += m.shift;\n")
+        lib = _one(lib, "function mversions(", MVREGIMES + "function mversions(")
+    return _one(t, "library CadlNormsItems {\n", lib + "\nlibrary CadlNormsItems {\n")
 
 
 def generate_shared_versions(sos: SoSDefinition, contract: ContractDef, versions: list,
@@ -696,16 +964,13 @@ def generate_shared_versions(sos: SoSDefinition, contract: ContractDef, versions
     from .norms_monitor_shared import shared_runtime
     sol_name = name or M.monitor_name(contract.id)
     text = M.generate_norms_monitor_sol_versions(sos, contract, versions, sol_name, check=False)
-    if " is CadlNormsMonitorRegimesVersions {" in text:
-        raise NormsTargetUnsupported([
-            "the shared model covers versions without regimes; the monitor of versions with "
-            "regimes is per instance"])
+    regimes = " is CadlNormsMonitorRegimesVersions {" in text
     md = model_of(text)
     recs = records(md)
     data = blob(recs)
     parts = chunks(data)
     bases = fixed_bases(recs)
-    base = shared_versions(shared_base(M._base(None)))
+    base = shared_versions(shared_base(M._base(None)), regimes)
     ctext, nlibs = compiled(md)
     ttext, ntlibs = compiled_terms(md)
     names = [x.decode("utf-8") for x in md["versions"]["names"]]

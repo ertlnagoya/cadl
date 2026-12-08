@@ -81,7 +81,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   20.7 KB (plus the compiled roots). On the two versions of
   `examples/amendment_norms_v1.cadl` an instance with five observations,
   one of them an amendment, costs 2.7M gas (the clone 0.22M) instead of
-  11.3M (the deployment 8.1M). Versions with regimes stay per instance.
+  11.3M (the deployment 8.1M). Versions with regimes too (K.11, "Versions
+  and regimes"): the regimes of every version are in the model (kind 16)
+  and the regime, the clock out of force and the settlement out of force
+  are in `CadlNormsVersions`; the implementation is at most 22.8 KB. The
+  same instance with a regime that suspends the contract costs 2.9M gas
+  instead of 13.0M.
 - Solidity norms monitor: `cadl codegen -t solidity` estimates the gas of
   the creation of each monitor and refuses one above the gas limit of one
   transaction of EIP-7825 (2^24, from the Osaka fork), as it refuses one
