@@ -6,6 +6,7 @@ Analogous to expr_compiler.py (Python) but emits Solidity source strings.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 from typing import FrozenSet, Optional, Set
 
 from ..expr_compiler import _DECLARED_ACTORS, is_state_variable
@@ -67,7 +68,31 @@ def predicate_to_solidity(expr: Expression, ctx: "SolidityContext | None" = None
         ctx = SolidityContext()
     if _is_state_name(expr, ctx):
         return f'stateBool["{expr.name}"]'
+    if _observed(expr, ctx):
+        return f'stateBool[{_key(expr)}]'
     return expr_to_solidity(expr, ctx)
+
+
+def _observed(expr, ctx: "SolidityContext") -> bool:
+    """Whether the skeleton reads the expression as an observed value: an
+    attribute of an actor (`EDGE.level`), a call of a function the file
+    names but does not define (`len(queue)`), or a name that is neither a
+    local nor a state variable. The contract declares none of them, so
+    each is a key of the observed state (`stateUint` / `stateBool`)
+    named by its source text."""
+    if isinstance(expr, Identifier):
+        return expr.name not in ctx.locals
+    return isinstance(expr, (MemberAccess, FunctionCall))
+
+
+def _key(expr) -> str:
+    """The key of an observed value: its source text, as a Solidity hex
+    literal when it is not plain (a text of the file is never code)."""
+    from ...unparse import expr_to_source
+    text = expr_to_source(expr)
+    if re.fullmatch(r"[A-Za-z0-9_.\[\]*()<>=!+\-/, ]*", text):
+        return f'"{text}"'
+    return f'string(hex"{text.encode("utf-8").hex()}")'
 
 
 def expr_to_solidity(expr: Expression, ctx: SolidityContext | None = None) -> str:
@@ -93,14 +118,14 @@ def expr_to_solidity(expr: Expression, ctx: SolidityContext | None = None) -> st
 
     if isinstance(expr, DurationLiteral):
         # Convert to seconds for Solidity
-        multipliers = {"ms": 1, "s": 1000, "min": 60000, "h": 3600000}
+        multipliers = {"ms": 1, "s": 1000, "min": 60000, "h": 3600000, "d": 86400000}
         ms = expr.value * multipliers.get(expr.unit, 1)
         return str(ms)
 
     if isinstance(expr, Identifier):
         if expr.name in ctx.locals:
             return expr.name
-        return f"{ctx.state_prefix}.{expr.name}"
+        return f"stateUint[{_key(expr)}]"
 
     if isinstance(expr, ActorRef):
         if _is_state_name(expr, ctx):
@@ -112,13 +137,8 @@ def expr_to_solidity(expr: Expression, ctx: SolidityContext | None = None) -> st
             return f"{ctx.actor_prefix}_{name}[{_index_str(expr.index, ctx)}]"
         return f"{ctx.actor_prefix}_{name}"
 
-    if isinstance(expr, MemberAccess):
-        obj_name = expr.obj.name.lower()
-        return f"{ctx.actor_prefix}_{obj_name}.{expr.member}"
-
-    if isinstance(expr, FunctionCall):
-        args = ", ".join(expr_to_solidity(a, ctx) for a in expr.args)
-        return f"{expr.name}({args})"
+    if isinstance(expr, (MemberAccess, FunctionCall)):
+        return f"stateUint[{_key(expr)}]"
 
     if isinstance(expr, BinaryOp):
         boolean_operands = expr.op in ("AND", "OR") or (

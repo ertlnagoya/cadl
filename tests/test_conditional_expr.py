@@ -207,6 +207,16 @@ def test_solidity_monitor_agrees_with_norms_eval(tmp_path):
     assert any(evaluate(sos, parse_trace(t), "TIER")["violations"] for t in traces)
 
 
+def test_solidity_shared_model_agrees_with_norms_eval(tmp_path):
+    if S.solc_binary() is None or S.evm_python() is None:
+        pytest.skip("no solc or no EVM (CADL_EVM_PYTHON)")
+    from tests.test_norms_monitor_shared import _evm_shared
+    sos = make_sos(SCORE)
+    traces = [t for t in _traces(random.Random(13), 16) if S.scalar_values(t)]
+    refs, got = _evm_shared(sos, traces, tmp_path)
+    assert S.compare(refs, got) == []
+
+
 @pytest.mark.parametrize("content", [
     SCORE,
     "if GOV.tier == 2 then CLAIM[i].vlm < 40 else CLAIM[i].vlm < 80",

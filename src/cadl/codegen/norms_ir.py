@@ -82,6 +82,12 @@ class NormsTargetUnsupported(ValueError):
         super().__init__("; ".join(self.reasons))
 
 
+class MonitorTooLarge(NormsTargetUnsupported):
+    """The monitor of a contract is estimated above a limit of the EVM
+    (EIP-170, EIP-3860, EIP-7825); a monitor of a part of its norms may fit
+    (cadl 0.3.55, `codegen.norms_split`)."""
+
+
 def regime_data(sos: SoSDefinition, contract: ContractDef) -> dict | None:
     """The regimes of a file with `regimes:` (Appendix A, A.7.1) for the
     monitor of a contract that some regime does not have in force:
