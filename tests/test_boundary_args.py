@@ -391,6 +391,15 @@ def test_solidity_monitor_evaluates_named_arguments(tmp_path):
     assert S.compare(refs, got) == []
 
 
+def test_shared_model_leaves_out_named_arguments():
+    from cadl.codegen import norms_monitors
+    sos, _ = _sos()
+    [r] = norms_monitors(sos, "solidity", shared=True)
+    assert r["contract"] == "TOKEN" and r["text"] is None
+    assert any("does not hold named arguments" in x and "without --shared-model" in x
+               for x in r["reasons"]), r["reasons"]
+
+
 NC_NORMS = """\
         - id: no_csv
           kind: prohibition

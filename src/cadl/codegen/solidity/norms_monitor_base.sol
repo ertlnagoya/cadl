@@ -1939,6 +1939,98 @@ library CadlNormsActs {
     event InstitutionalEvent(string name, string performer, string source, int256 t);
     event PowerExercised(string power, string performer, string act, int256 t);
     event Unauthorised(string act, string performer, int256 t);
+    event Commitment(uint256 seq, bytes32 input, bytes32 state, bytes32 commitment);
+    event Violation(string norm, string severity, uint8 verdict, string sanction, string reparation, bool reparationActivated, string transition, int256 t);
+
+    // --- violations (step 5) and the end (step 6), for the monitor: here, so
+    // that its runtime code stays below the limit of EIP-170 (cadl 0.3.55)
+
+    function onViolation(Monitor storage m, uint256 i, uint256 n, int256 t, bool activate) public {
+        NormDef storage d = m.normDefs[i];
+        bool repActivated = false;
+        if (activate && d.reparation >= 0) {
+            uint256 rp = uint256(d.reparation);
+            if (m.recs[rp].state == INACTIVE) repActivated = true;
+        }
+        violation(m, i, t, repActivated, transitionOf(m, i, n, activate));
+        if (repActivated) {
+            uint256 rp = uint256(d.reparation);
+            m.recs[rp].from = n + 1;
+            setSt(m, rp, ACTIVE, n, t);
+        }
+    }
+
+    /// The lifecycle state that the violation of norm i at observation n
+    /// asks for: none when the instance is already in a terminal state.
+    function transitionOf(Monitor storage m, uint256 i, uint256 n, bool activate) private view returns (string memory) {
+        NormDef storage d = m.normDefs[i];
+        bool terminal = m.data.hasLifecycle && m.lcTerminal[keccak256(bytes(m.data.obsSt[n]))];
+        return d.hasTransition && activate && !terminal ? d.transition : "";
+    }
+
+    function violation(Monitor storage m, uint256 i, int256 t, bool repActivated, string memory transition) private {
+        NormDef storage d = m.normDefs[i];
+        emit Violation(d.id, d.severity, m.recs[i].verdict, d.sanction, d.reparationId, repActivated, transition, t);
+    }
+
+    function settle(Monitor storage m, uint256 n, int256 t) public {
+        m.ended = true;
+        uint256[] memory late = new uint256[](m.normDefs.length);
+        uint256 c = 0;
+        for (uint256 i = 0; i < m.normDefs.length; i++) {
+            NormDef storage d = m.normDefs[i];
+            NormRec storage r = m.recs[i];
+            if (r.state >= FULFILLED) continue;
+            bool inForce = r.state == ACTIVE || r.state == SUSPENDED;
+            if (inForce && r.act == int256(n)) { setSt(m, i, DISCHARGED, n, t); continue; }
+            if (inForce && (d.kind == OBLIGATION || d.kind == PROHIBITION)
+                && (CadlNormsWindows.pending(m.windows[i]) || m.multis[i].pend || (m.hasGeneral && m.generals[i].pend))) continue;
+            if (inForce && d.kind == OBLIGATION) {
+                if (!d.hasDeadline) { setSt(m, i, VIOLATED, n, t); late[c++] = i; }
+                else if (elapsed(m, i, t) <= d.deadline) setSt(m, i, DISCHARGED, n, t);
+                else { setSt(m, i, VIOLATED, n, t); late[c++] = i; }
+            } else if (inForce && d.kind == PROHIBITION) {
+                setSt(m, i, FULFILLED, n, t);
+            } else {
+                setSt(m, i, DISCHARGED, n, t);
+            }
+        }
+        for (uint256 i = 0; i < c; i++) onViolation(m, late[i], n, t, false);
+    }
+
+    /// The commitment after a call that changes the instance (cadl 0.3.55):
+    /// keccak256(abi.encode(prev, input, state)), where input is the hash of
+    /// the calldata of the call and state that of stateHash. The chain
+    /// commits to every call, in order, and to the state after each; a
+    /// dispute can show which call first gave a state other than claimed.
+    function commit(Monitor storage m, bytes32 prev, uint256 seq, bytes32 input) public returns (bytes32 c) {
+        bytes32 s = stateHash(m);
+        c = keccak256(abi.encode(prev, input, s));
+        emit Commitment(seq, input, s, c);
+    }
+
+    /// The hash of the state of the instance that the verdicts follow from:
+    /// the counters and the time of the last observation, the lifecycle
+    /// state, the failed assumption, and every record of a norm and an item
+    /// (state, verdict, times). The values observed and the windows of the
+    /// temporal operators are not in it: they follow from the calls.
+    function stateHash(Monitor storage m) internal view returns (bytes32 h) {
+        h = keccak256(abi.encode(m.observations, m.lastT, m.hasLastT, m.ended, m.ignored,
+                                 m.failed, m.failedAt, keccak256(bytes(m.lc))));
+        for (uint256 i = 0; i < m.recs.length; i++) {
+            NormRec storage r = m.recs[i];
+            h = keccak256(abi.encode(h, r.state, r.verdict, r.hasAt, r.activatedAt, r.act,
+                                     r.hasSince, r.since, r.before, r.from));
+        }
+        for (uint256 i = 0; i < m.assumeRecs.length; i++) {
+            ItemRec storage r = m.assumeRecs[i];
+            h = keccak256(abi.encode(h, r.value, r.seen, r.verdict));
+        }
+        for (uint256 i = 0; i < m.guaranteeRecs.length; i++) {
+            ItemRec storage r = m.guaranteeRecs[i];
+            h = keccak256(abi.encode(h, r.value, r.seen, r.verdict));
+        }
+    }
 
     /// Steps 1 to 3 of an observation: the counts-as rules, the powers
     /// and the triggers. Returns the institutional events created.
@@ -2184,6 +2276,20 @@ abstract contract CadlNormsMonitorBase {
     modifier onlyReporter() {
         require(msg.sender == reporter, "only the reporter records observations");
         _;
+        _commit();
+    }
+
+    /// The last commitment of the chain (see CadlNormsActs.commit) and the
+    /// number of calls it covers: every call of the reporter (begin,
+    /// addQuantities, observe, finish) and of the orchestrator appends one,
+    /// with the event Commitment.
+    bytes32 public commitment;
+    uint256 public commitments;
+
+    function _commit() internal {
+        uint256 seq = commitments + 1;
+        commitments = seq;
+        commitment = CadlNormsActs.commit(m, commitment, seq, keccak256(msg.data));
     }
 
     /// The reporter is `reporter_`, or the deployer when it is the zero address.
@@ -2197,6 +2303,7 @@ abstract contract CadlNormsMonitorBase {
     event InstitutionalEvent(string name, string performer, string source, int256 t);
     event PowerExercised(string power, string performer, string act, int256 t);
     event Unauthorised(string act, string performer, int256 t);
+    event Commitment(uint256 seq, bytes32 input, bytes32 state, bytes32 commitment);
 
     // =========================================================================
     // The interface
@@ -2471,46 +2578,11 @@ abstract contract CadlNormsMonitorBase {
     // --- violations (step 5) and the end (step 6) ------------------------------------------
 
     function onViolation(uint256 i, uint256 n, int256 t, bool activate) internal {
-        NormDef storage d = m.normDefs[i];
-        bool repActivated = false;
-        if (activate && d.reparation >= 0) {
-            uint256 rp = uint256(d.reparation);
-            if (m.recs[rp].state == INACTIVE) repActivated = true;
-        }
-        string memory transition = "";
-        bool terminal = m.data.hasLifecycle && m.lcTerminal[keccak256(bytes(m.data.obsSt[n]))];
-        if (d.hasTransition && activate && !terminal) transition = d.transition;
-        emit Violation(d.id, d.severity, m.recs[i].verdict, d.sanction, d.reparationId, repActivated, transition, t);
-        if (repActivated) {
-            uint256 rp = uint256(d.reparation);
-            m.recs[rp].from = n + 1;
-            setSt(m, rp, ACTIVE, n, t);
-        }
+        CadlNormsActs.onViolation(m, i, n, t, activate);
     }
 
     function settle(uint256 n, int256 t) internal {
-        m.ended = true;
-        uint256[] memory late = new uint256[](m.normDefs.length);
-        uint256 c = 0;
-        for (uint256 i = 0; i < m.normDefs.length; i++) {
-            NormDef storage d = m.normDefs[i];
-            NormRec storage r = m.recs[i];
-            if (r.state >= FULFILLED) continue;
-            bool inForce = r.state == ACTIVE || r.state == SUSPENDED;
-            if (inForce && r.act == int256(n)) { setSt(m, i, DISCHARGED, n, t); continue; }
-            if (inForce && (d.kind == OBLIGATION || d.kind == PROHIBITION)
-                && (CadlNormsWindows.pending(m.windows[i]) || m.multis[i].pend || (m.hasGeneral && m.generals[i].pend))) continue;
-            if (inForce && d.kind == OBLIGATION) {
-                if (!d.hasDeadline) { setSt(m, i, VIOLATED, n, t); late[c++] = i; }
-                else if (elapsed(m, i, t) <= d.deadline) setSt(m, i, DISCHARGED, n, t);
-                else { setSt(m, i, VIOLATED, n, t); late[c++] = i; }
-            } else if (inForce && d.kind == PROHIBITION) {
-                setSt(m, i, FULFILLED, n, t);
-            } else {
-                setSt(m, i, DISCHARGED, n, t);
-            }
-        }
-        for (uint256 i = 0; i < c; i++) onViolation(late[i], n, t, false);
+        CadlNormsActs.settle(m, n, t);
     }
 
     // --- marks and changes ---------------------------------------------------------------
