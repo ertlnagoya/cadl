@@ -165,6 +165,8 @@ def rego_model(ir: dict) -> dict:
         entry = {k: v for k, v in nd.items() if k not in ("trigger", "until", "content")}
         if entry["deadline"] is not None:
             entry["deadline"] = _q(entry["deadline"])
+        if entry.get("suspend_for") is not None:
+            entry["suspend_for"] = _q(entry["suspend_for"])
         for key in ("trigger", "until", "content"):
             entry[key] = term(nd[key])
         norms.append(entry)
@@ -498,7 +500,9 @@ def generate_norms_monitor_rego_versions(sos: SoSDefinition, contract: ContractD
     # the amendments of one observation, one after the other (Rego has no
     # recursion): at most one per version that takes effect, and a waiting switch
     chain_fn = ["", "# the amendments along the path of versions of one observation",
-                "w_chain(st0, path, tt, k) := s{0} if {{".format(len(models)), "\ts0 := st0"]
+                "w_chain(st0, path, tt, k) := s{0} if {{".format(len(models)),
+                # the periods of suspensions that ran out come first (F.6 after)
+                "\ts0 := w_resumed(st0, tt, k)"]
     for i in range(1, len(models) + 1):
         chain_fn.append(f"\ts{i} := w_amend_at(s{i - 1}, path, {i}, tt, k)")
     chain_fn.append("}")

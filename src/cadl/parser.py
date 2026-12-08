@@ -747,12 +747,32 @@ def _build_norm_violation(data: dict) -> NormViolationSpec:
     )
 
 
+_EFFECT_KEYS = ('activate', 'suspend', 'resume', 'discharge', 'for')
+
+
 def _build_power_effects(data: dict) -> PowerEffects:
+    # for: a duration literal or a non-negative integer number of seconds,
+    # as for deadline:, but positive and in whole milliseconds; anything
+    # else is kept as written for `cadl check` (N-5).
+    raw_for = _get(data, 'for')
+    for_ms = invalid_for = None
+    if raw_for is not None:
+        if isinstance(raw_for, bool) or isinstance(raw_for, float):
+            ms = None
+        else:
+            ms = _duration_to_ms(raw_for)
+        if ms is None or ms <= 0:
+            invalid_for = _value_as_text(raw_for)
+        else:
+            for_ms = ms
     return PowerEffects(
         activate=_as_str_list(_get(data, 'activate')),
         suspend=_as_str_list(_get(data, 'suspend')),
         resume=_as_str_list(_get(data, 'resume')),
         discharge=_as_str_list(_get(data, 'discharge')),
+        suspend_for_ms=for_ms,
+        invalid_for=invalid_for,
+        unknown_keys=[str(k) for k in data if str(k) not in _EFFECT_KEYS],
     )
 
 

@@ -978,6 +978,36 @@ function hfind(EvalData storage data, bytes32 k, uint256 p) view returns (Val me
 """
 
 
+def _without_periods(t: str) -> str:
+    """The base without the periods of suspensions (effects.for,
+    docs/design/suspend-period.md), which the shared model does not
+    encode: generate_shared refuses a contract with one."""
+    t = _one(t, "bool constant HAS_PERIODS = true;", "bool constant HAS_PERIODS = false;")
+    t = _one(t, "    // effects.for: the period of the suspensions this power makes\n"
+                "    // (seconds * SCALE), when hasSuspendFor\n"
+                "    bool hasSuspendFor; int256 suspendFor;\n", "")
+    t = _one(t, "    // the end of the period of a suspension (effects.for), when hasRu\n"
+                "    bool hasRu; int256 ru;\n", "")
+    t = _one(t, "    if (HAS_PERIODS) r.hasRu = false;\n", "")
+    i = t.index("function resumeDue(Monitor storage m, uint256 n, int256 t) {")
+    j = t.index("\n}\n", i) + 3
+    t = t[:i] + t[j:]
+    t = _one(t, "        resumeDue(m, n, t);\n", "", 2)
+    # effects.suspend as before the periods: applySuspend takes the NormDef
+    # in storage, which the shared form reads into memory
+    i = t.index("    /// effects.suspend, with the period of effects.for when there is one\n")
+    j = t.index("\n    }\n", i) + len("\n    }\n\n")
+    t = t[:i] + t[j:]
+    t = _one(t, "applySuspend(m, d, n, t);", "applyEffects(m, d.suspend, ACTIVE, ACTIVE, SUSPENDED, n, t);")
+    i = t.index("        // the suspended ones whose suspension has a period: that long after it\n")
+    j = t.index("\n        }\n", i) + len("\n        }\n")
+    t = t[:i] + t[j:]
+    t = _one(t, "            // the end of a period (effects.for), only for a monitor that has one\n"
+                "            if (HAS_PERIODS) h = keccak256(abi.encode(h, r.hasRu, r.ru));\n", "")
+    assert "hasRu" not in t and "hasSuspendFor" not in t and "resumeDue" not in t and "applySuspend" not in t
+    return t
+
+
 # Regimes (Appendix A, A.7.1; F.5, "Contracts not in force") in the shared
 # form: norms_monitor_regimes.sol with the regimes in the model (kind 16)
 # and the state of the regimes in fewer words. The base gets the edits of
@@ -1295,7 +1325,7 @@ def _record_in_items(t: str) -> str:
 
 def shared_base(base: str) -> str:
     """The base contract of the shared form, from that of the per-instance form."""
-    t = base
+    t = _without_periods(base)
     # the filling of the model by the constructor gives way to the instance
     i = t.index("    // =========================================================================\n"
                 "    // Filling the model")
@@ -1430,12 +1460,26 @@ def data_contract(name: str, data: bytes) -> str:
     ])
 
 
+def refuse_periods(contracts) -> None:
+    """The shared model does not encode the period of a suspension
+    (effects.for, docs/design/suspend-period.md): refuse `contracts` (the
+    contract, or the contract in each version) when a power has one."""
+    timed = sorted({n.id for c in contracts for n in c.norms
+                    if n.kind == "power" and n.effects is not None
+                    and getattr(n.effects, "suspend_for_ms", None) is not None})
+    if timed:
+        raise NormsTargetUnsupported([
+            f"the shared model (--shared-model) does not encode the period of a suspension "
+            f"(effects.for of {', '.join(timed)}); generate this monitor per instance"])
+
+
 def generate_shared(sos: SoSDefinition, contract: ContractDef, name: str | None = None) -> str:
     """The Solidity text of the monitor of one contract with a shared model:
     the libraries, the implementation `name` (default `monitor_name`), the
     data contracts `<name>Data<k>` and CadlNormsMonitorFactory."""
     from . import norms_monitor_sol as M
     from ..norms_ir import regime_data
+    refuse_periods([contract])
     regimes = regime_data(sos, contract) is not None
     sol_name = name or M.monitor_name(contract.id)
     text = M.generate_norms_monitor_sol(sos, contract, sol_name, check=False)

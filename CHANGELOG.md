@@ -23,6 +23,26 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   branches are read like the other parts of a predicate. The contract
   policy of the OPA target leaves such a predicate out as it does a
   quantifier, with the reason.
+- Norms extension (Appendix F): a period for the suspension by a power,
+  `effects: {suspend: [review], for: 72h}` (design:
+  `docs/design/suspend-period.md`). The suspended norm becomes active
+  again when the period ends, as of that time, and its deadline goes on
+  with the time it had left; a power can still resume or discharge it
+  earlier. The period runs on the clock of the contract (it stops while
+  the contract is not in force, F.5), and an amendment that carries the
+  instance over keeps it. Supported by `cadl check`, `cadl norms-eval`
+  (also with regimes and versions), `cadl agents-run` and the norms
+  monitors of the Python, OPA and Solidity targets, whose
+  `next_deadline` / `next_check` include the deadline after the period.
+  `cadl norms-check` translates it: each norm that a power suspends for a
+  period gets a counter of the steps left, the step divides the periods
+  as it divides the deadlines, and the default horizon makes room for
+  them; the model is compared with `cadl norms-eval` on random paths,
+  also through amendments.
+  The shared model of the Solidity target (`--shared-model`) refuses a
+  contract with a period, with the reason; the per-instance monitor has
+  it. Without `for:` nothing changes.
+
 - `cadl codegen -t solidity --shared-model`: the norms monitor of a
   contract without versions is generated as a shared model
   (design: `docs/design/solidity-shared-model.md`). The model (nodes,
@@ -139,6 +159,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   call whose state differs from a claimed one can be found.
 
 ### Changed
+
+- `cadl check`: a key of `effects:` other than `activate`, `suspend`,
+  `resume`, `discharge` and `for` is an error (N-5); it was ignored in
+  silence. Note that cadl 0.3.54 and earlier ignore `for:` in the same
+  way, and read a suspension with a period as one without.
 
 - Solidity norms monitor: `settle` and `onViolation` moved from the
   monitor contract into the library `CadlNormsActs`. The runtime code of

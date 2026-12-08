@@ -1,0 +1,92 @@
+# Suspensions with a period (effects.for, docs/design/suspend-period.md):
+# timed and untimed suspensions of obligations, a prohibition and a
+# permission; two timed powers that suspend the same norm (the first one
+# gives the period); a power that resumes before (go) and one that
+# resumes after (go2) the timed suspension in the order of declaration; a
+# power that suspends and resumes the same norm (bounce); a discharge and
+# an until: while suspended.
+# tests/test_norms_monitor.py and tests/test_norms_monitor_targets.py
+# compare the monitors with `cadl norms-eval` on random traces of it.
+
+sos:
+  name: SuspendFor
+  extensions:
+    - norms: 0.1
+  actors:
+    - {id: D, role: d}
+    - {id: R, role: r}
+  contracts:
+    - id: C
+      parties: [D, R]
+      assume:
+        - "x >= 1"
+      lifecycle:
+        states: [Open, Closed]
+        initial: Open
+        terminal: [Closed]
+        transitions:
+          - {id: close, from: Open, to: Closed, on: "D -> R : close"}
+      norms:
+        - id: review
+          kind: obligation
+          bearer: R
+          trigger: "D -> R : audit"
+          content: "R -> D : review"
+          deadline: 5s
+          on_violation: {severity: Major, reparation: apologise}
+        - id: apologise
+          kind: obligation
+          bearer: R
+          content: "R -> D : sorry"
+          deadline: 2s
+        - id: quiet
+          kind: prohibition
+          bearer: R
+          trigger: "D -> R : hush"
+          until: "R -> D : bye"
+          content: "R -> D : noise"
+          deadline: 4s
+        - id: report
+          kind: obligation
+          bearer: R
+          content: "R -> D : report"
+          deadline: 6s
+        - id: may_rest
+          kind: permission
+          bearer: R
+          content: "R -> D : rest"
+        - id: go
+          kind: power
+          bearer: D
+          content: "D -> R : go"
+          effects: {resume: [review, quiet, report, may_rest]}
+        - id: hold
+          kind: power
+          bearer: D
+          content: "D -> R : hold"
+          effects: {suspend: [review, quiet, report, may_rest], for: 3s}
+        - id: freeze
+          kind: power
+          bearer: D
+          content: "D -> R : freeze"
+          effects: {suspend: [review, report], for: 2500ms}
+        - id: stop
+          kind: power
+          bearer: D
+          content: "D -> R : stop"
+          effects: {suspend: [quiet, apologise]}
+        - id: go2
+          kind: power
+          bearer: D
+          content: "D -> R : go2"
+          effects: {resume: [review, quiet, apologise]}
+        - id: bounce
+          kind: power
+          bearer: D
+          content: "D -> R : bounce"
+          effects: {suspend: [review], resume: [review], for: 1s}
+        - id: drop
+          kind: power
+          bearer: D
+          content: "D -> R : drop"
+          effects: {discharge: [report]}
