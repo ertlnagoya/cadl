@@ -711,14 +711,21 @@ def sol_run_regimes(lines: list, quantities: list) -> dict:
 
 
 def run_evm(compiled: dict, monitor: str, runs: list, tmp: Path, ctor_args: int = 1,
-            ids: bool = False) -> list:
-    libs = ["Monitor.sol:CadlNormsValues", "Monitor.sol:CadlNormsEval",
+            ids: bool = False, shared: dict | None = None) -> list:
+    # the compiled contents and terms of a shared model (CadlNormsCompiled<k>,
+    # CadlNormsTerms<k>), read by CadlNormsEval and CadlNormsActs
+    comp = [c for kind in ("Compiled", "Terms")
+            for c in sorted((c for c in compiled if re.fullmatch(rf"Monitor\.sol:CadlNorms{kind}\d+", c)),
+                            key=lambda c: int(re.search(r"\d+$", c).group()))]
+    libs = ["Monitor.sol:CadlNormsValues", *comp, "Monitor.sol:CadlNormsEval",
             "Monitor.sol:CadlNormsWindows", "Monitor.sol:CadlNormsMulti",
             "Monitor.sol:CadlNormsItems", "Monitor.sol:CadlNormsActs"]
     if "Monitor.sol:CadlNormsVersions" in compiled:
         libs.append("Monitor.sol:CadlNormsVersions")
     job = {"contracts": compiled, "libraries": libs, "monitor": monitor, "runs": runs,
            "ctor_args": ctor_args, "ids": ids}
+    if shared is not None:
+        job["shared"] = shared
     tmp.mkdir(parents=True, exist_ok=True)
     (tmp / "job.json").write_text(json.dumps(job), encoding="utf-8")
     proc = subprocess.run([evm_python(), "-I", str(HERE / "norms_evm_driver.py"),
@@ -726,6 +733,12 @@ def run_evm(compiled: dict, monitor: str, runs: list, tmp: Path, ctor_args: int 
                           capture_output=True, text=True)
     assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-3000:]
     return json.loads((tmp / "out.json").read_text(encoding="utf-8"))
+
+
+def deployment(tmp: Path) -> dict:
+    """{"gas", "initcode"} of the creation of the monitor of the last
+    `run_evm` in `tmp`."""
+    return json.loads((tmp / "out.json.deploy.json").read_text(encoding="utf-8"))
 
 
 def sol_snapshot(r: dict, ids: list, skip: set) -> dict:
@@ -777,3 +790,45 @@ def sol_results(raw: list, runs: list, ids: list, skip: set = frozenset()) -> li
         else:
             out.append({"steps": snaps, "finish": None})
     return out
+
+
+_CHAIN_SCRIPT = r"""
+import json, sys
+from eth_abi import encode
+from eth_utils import keccak
+job = json.load(open(sys.argv[1]))
+fns = {x["name"]: x for x in job["abi"] if x.get("type") == "function"}
+def types(inputs):
+    out = []
+    for x in inputs:
+        t = x["type"]
+        if t.startswith("tuple"):
+            t = "(" + ",".join(types(x["components"])) + ")" + t[len("tuple"):]
+        out.append(t)
+    return out
+res = []
+for name, args in job["calls"]:
+    ts = types(fns[name]["inputs"])
+    data = keccak(text=name + "(" + ",".join(ts) + ")")[:4] + encode(ts, args)
+    res.append("0x" + keccak(data).hex().removeprefix("0x"))
+links = []
+for prev, inp, st in job["links"]:
+    b = encode(["bytes32", "bytes32", "bytes32"],
+               [bytes.fromhex(x.removeprefix("0x")) for x in (prev, inp, st)])
+    links.append("0x" + keccak(b).hex().removeprefix("0x"))
+json.dump({"inputs": res, "links": links}, open(sys.argv[2], "w"))
+"""
+
+
+def commitment_hashes(abi: list, calls: list, links: list, tmp: Path) -> dict:
+    """With the EVM's Python: the hash of the calldata of each call (name,
+    args) of the monitor, and keccak256(abi.encode(prev, input, state)) of
+    each link, for the commitments of CadlNormsActs.commit."""
+    tmp.mkdir(parents=True, exist_ok=True)
+    (tmp / "chain.py").write_text(_CHAIN_SCRIPT, encoding="utf-8")
+    (tmp / "chain.json").write_text(json.dumps({"abi": abi, "calls": calls, "links": links}),
+                                    encoding="utf-8")
+    proc = subprocess.run([evm_python(), "-I", str(tmp / "chain.py"), str(tmp / "chain.json"),
+                           str(tmp / "chain.out.json")], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    return json.loads((tmp / "chain.out.json").read_text(encoding="utf-8"))

@@ -32,7 +32,9 @@ from cadl.ast_nodes import (
     UnaryOp,
     ViolationBlock,
 )
-from cadl.codegen.solidity.solidity_expr import SolidityContext, expr_to_solidity
+from cadl.codegen.solidity.solidity_expr import (
+    SolidityContext, expr_to_solidity, predicate_to_solidity,
+)
 from cadl.codegen.solidity.solidity_gen import (
     generate_contract_sol,
     generate_main_sol,
@@ -145,18 +147,16 @@ class TestSolidityExpr:
     # --- Identifiers ---
 
     def test_identifier_maps_to_state(self):
+        # a name that is not a local is a value of the observed state
         result = expr_to_solidity(Identifier("x"))
-        assert result == "state.x"
+        assert result == 'stateUint["x"]'
+        assert predicate_to_solidity(Identifier("x")) == 'stateBool["x"]'
 
     def test_identifier_local(self):
         ctx = SolidityContext(locals={"i"})
         result = expr_to_solidity(Identifier("i"), ctx)
         assert result == "i"
 
-    def test_identifier_custom_prefix(self):
-        ctx = SolidityContext(state_prefix="s")
-        result = expr_to_solidity(Identifier("count"), ctx)
-        assert result == "s.count"
 
     # --- ActorRef ---
 
@@ -183,8 +183,8 @@ class TestSolidityExpr:
         expr = BinaryOp("AND", Identifier("a"), Identifier("b"))
         result = expr_to_solidity(expr)
         assert "&&" in result
-        assert "state.a" in result
-        assert "state.b" in result
+        assert 'stateBool["a"]' in result
+        assert 'stateBool["b"]' in result
 
     def test_binary_or(self):
         expr = BinaryOp("OR", Identifier("a"), Identifier("b"))
@@ -215,7 +215,7 @@ class TestSolidityExpr:
     def test_unary_not(self):
         expr = UnaryOp("NOT", Identifier("x"))
         result = expr_to_solidity(expr)
-        assert result == "(!state.x)"
+        assert result == '(!stateBool["x"])'
 
     def test_unary_not_nested(self):
         inner = BinaryOp("AND", BoolLiteral(True), BoolLiteral(False))
@@ -228,32 +228,37 @@ class TestSolidityExpr:
 
     def test_member_access(self):
         expr = MemberAccess(obj=ActorRef(name="DISPATCHER"), member="is_operational")
-        result = expr_to_solidity(expr)
-        assert result == "actors_dispatcher.is_operational"
+        # the skeleton declares no actor struct: an attribute is an observed
+        # value keyed by its source text (the contract compiles with solc)
+        assert expr_to_solidity(expr) == 'stateUint["DISPATCHER.is_operational"]'
+        assert predicate_to_solidity(expr) == 'stateBool["DISPATCHER.is_operational"]'
+        eq = BinaryOp("==", expr, BoolLiteral(True))
+        assert expr_to_solidity(eq) == '(stateBool["DISPATCHER.is_operational"] == true)'
 
     def test_member_access_lowercase(self):
         expr = MemberAccess(obj=ActorRef(name="ROBOT"), member="battery")
         result = expr_to_solidity(expr)
-        assert "actors_robot.battery" == result
+        assert 'stateUint["ROBOT.battery"]' == result
 
     # --- FunctionCall ---
 
     def test_function_call_no_args(self):
         expr = FunctionCall(name="all_routes_ok", args=[])
         result = expr_to_solidity(expr)
-        assert result == "all_routes_ok()"
+        # a function the skeleton does not define is an observed value
+        assert result == 'stateUint["all_routes_ok()"]'
+        assert predicate_to_solidity(expr) == 'stateBool["all_routes_ok()"]'
 
     def test_function_call_with_args(self):
         expr = FunctionCall(name="max", args=[IntLiteral(1), IntLiteral(2)])
         result = expr_to_solidity(expr)
-        assert result == "max(1, 2)"
+        assert result == 'stateUint["max(1, 2)"]'
 
     def test_function_call_nested_args(self):
         inner = BinaryOp("+", IntLiteral(1), IntLiteral(2))
         expr = FunctionCall(name="abs", args=[inner])
         result = expr_to_solidity(expr)
-        assert "abs(" in result
-        assert "+" in result
+        assert result == 'stateUint["abs(1 + 2)"]'
 
     # --- QuantifiedExpr ---
 
