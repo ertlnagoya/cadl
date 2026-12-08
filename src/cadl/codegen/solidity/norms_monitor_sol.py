@@ -130,7 +130,7 @@ SOLC_CHECKED = ("0.8.24", "0.8.37")
 # them against solc. From cadl 0.3.55 settle and onViolation are in
 # CadlNormsActs (the monitor was 17 250 bytes, CadlNormsActs 12 200).
 RUNTIME_ESTIMATE = {"monitor": 16150, "CadlNormsValues": 7810, "CadlNormsEval": 11550,
-                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 15760,
+                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 16630,
                     "CadlNormsMulti": 16270}
 
 
