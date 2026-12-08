@@ -1106,6 +1106,25 @@ class TypeChecker:
                     )
             if norm.effects is not None:
                 eff = norm.effects
+                # N-5: the period of a suspension (docs/design/suspend-period.md)
+                # and the keys of effects:.
+                for key in eff.unknown_keys:
+                    self.result.add_error(
+                        f"effects of the {where} has the key '{key}'; the keys are "
+                        f"activate, suspend, resume, discharge and for (N-5)", norm.loc,
+                    )
+                if eff.invalid_for is not None:
+                    self.result.add_error(
+                        f"effects.for of the {where} is '{eff.invalid_for}', which is not "
+                        f"a positive duration; write it as 500ms, 30s, 15min or 72h, or "
+                        f"as a positive whole number of seconds (N-5)", norm.loc,
+                    )
+                if ((eff.suspend_for_ms is not None or eff.invalid_for is not None)
+                        and not eff.suspend):
+                    self.result.add_error(
+                        f"effects.for of the {where} gives the period of a suspension, "
+                        f"but the power suspends no norm (effects.suspend) (N-5)", norm.loc,
+                    )
                 for effect, names in (("activate", eff.activate), ("suspend", eff.suspend),
                                       ("resume", eff.resume), ("discharge", eff.discharge)):
                     for name in names:
