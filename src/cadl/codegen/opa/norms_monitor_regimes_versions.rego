@@ -387,13 +387,7 @@ rv_trace_t(r, tt) := w_set(r, {
 # the next deadline of the core (on the clock), as a time of the trace
 rv_next_deadline(st, off, g) := qf(qadd(fd, off)) if {
 	not st.ended
-	dues := [due(st.norms[i], nd, st.t) |
-		some i, nd in models[g].norms
-		nd.deadline != null
-		nd.kind in {"obligation", "prohibition"}
-		st.norms[i].state == "active"
-		qle(elapsed(st.norms[i], st.t), nd.deadline)
-	]
+	dues := dues_of(st, models[g].norms)
 	some fd in dues
 	every d in dues {
 		qle(fd, d)

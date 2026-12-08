@@ -38,8 +38,8 @@ from cadl.type_checker import type_check
 
 from tests import norms_targets_support as S
 from tests.test_norms_monitor import (
-    _NO_CADL, _RICH, _ROBOT, EXAMPLE, RICH, _isolated, _memoize_parser, _random_trace,
-    _write_package,
+    _NO_CADL, _RICH, _ROBOT, _SUSPEND_FOR, EXAMPLE, RICH, SUSPEND_FOR, _isolated,
+    _memoize_parser, _random_trace, _write_package,
 )
 from tests.test_regime_bindings import BASE, GOOD
 
@@ -390,7 +390,9 @@ def _marks(result: dict) -> dict:
 
 
 ORACLE_SETS = [("robot", EXAMPLE, "DELIVERY_SLA", _ROBOT, 300, 20261116),
-               ("rich", RICH, "C", _RICH, 500, 20261117)]
+               ("rich", RICH, "C", _RICH, 500, 20261117),
+               # suspensions with a period: the period runs on the clock too
+               ("suspend_for", SUSPEND_FOR, "C", _SUSPEND_FOR, 400, 20261207)]
 
 
 @pytest.mark.parametrize("name,path,contract,vocab,count,seed", ORACLE_SETS,
@@ -500,7 +502,8 @@ def _strip(result: dict) -> dict:
 
 
 MONITOR_SETS = [("robot", EXAMPLE, "DELIVERY_SLA", _ROBOT, 150, 20261118),
-                ("rich", RICH, "C", _RICH, 250, 20261119)]
+                ("rich", RICH, "C", _RICH, 250, 20261119),
+                ("suspend_for", SUSPEND_FOR, "C", _SUSPEND_FOR, 150, 20261208)]
 
 
 @pytest.mark.parametrize("name,path,contract,vocab,count,seed", MONITOR_SETS,
