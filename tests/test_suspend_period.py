@@ -494,6 +494,26 @@ def test_shared_model_refuses_a_period(sos):
         generate_shared(sos, sos.contracts[0])
 
 
+def test_shared_model_with_versions_refuses_a_period():
+    """With versions, the shared model refuses the contract when a power of
+    any version has a period, here only version 2."""
+    import yaml
+
+    from cadl.codegen.norms_ir import NormsTargetUnsupported
+    from cadl.codegen.solidity.norms_monitor_shared_versions import generate_shared_versions
+    from tests import versions_targets_support as V
+    base = yaml.safe_load((DATA / "norms_check_suspend_for.cadl").read_text(encoding="utf-8"))
+    for n in base["sos"]["contracts"][0]["norms"]:
+        n.get("effects", {}).pop("for", None)
+    new = yaml.safe_load((DATA / "norms_check_suspend_for.cadl").read_text(encoding="utf-8"))
+    new["sos"]["contracts"][0]["norms"] = [
+        n for n in new["sos"]["contracts"][0]["norms"] if n["id"] not in ("hold", "bounce")]
+    v1, v2 = (parse(V._text(base, 1, None)),
+              parse(V._text(new, 2, {"contract": "C", "rule": "switch"})))
+    with pytest.raises(NormsTargetUnsupported, match=r"effects\.for of freeze\)"):
+        generate_shared_versions(v1, v1.contracts[0], [v2])
+
+
 def test_shared_base_has_no_period_code():
     """A contract without a period: the per-instance monitor leaves the end
     of a period out of its state hash, so the commitments of both forms

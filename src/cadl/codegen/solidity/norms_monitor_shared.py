@@ -1458,18 +1458,26 @@ def data_contract(name: str, data: bytes) -> str:
     ])
 
 
+def refuse_periods(contracts) -> None:
+    """The shared model does not encode the period of a suspension
+    (effects.for, docs/design/suspend-period.md): refuse `contracts` (the
+    contract, or the contract in each version) when a power has one."""
+    timed = sorted({n.id for c in contracts for n in c.norms
+                    if n.kind == "power" and n.effects is not None
+                    and getattr(n.effects, "suspend_for_ms", None) is not None})
+    if timed:
+        raise NormsTargetUnsupported([
+            f"the shared model (--shared-model) does not encode the period of a suspension "
+            f"(effects.for of {', '.join(timed)}); generate this monitor per instance"])
+
+
 def generate_shared(sos: SoSDefinition, contract: ContractDef, name: str | None = None) -> str:
     """The Solidity text of the monitor of one contract with a shared model:
     the libraries, the implementation `name` (default `monitor_name`), the
     data contracts `<name>Data<k>` and CadlNormsMonitorFactory."""
     from . import norms_monitor_sol as M
     from ..norms_ir import regime_data
-    timed = [n.id for n in contract.norms if n.kind == "power" and n.effects is not None
-             and getattr(n.effects, "suspend_for_ms", None) is not None]
-    if timed:
-        raise NormsTargetUnsupported([
-            f"the shared model (--shared-model) does not encode the period of a suspension "
-            f"(effects.for of {', '.join(timed)}); generate this monitor per instance"])
+    refuse_periods([contract])
     regimes = regime_data(sos, contract) is not None
     sol_name = name or M.monitor_name(contract.id)
     text = M.generate_norms_monitor_sol(sos, contract, sol_name, check=False)
