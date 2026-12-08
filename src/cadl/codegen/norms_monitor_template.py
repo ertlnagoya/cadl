@@ -322,7 +322,7 @@ class NormsMonitor:
         if eng.ended_at is not None:
             return None
         t = self._trace.observations[-1].t
-        due = [t + max(x.deadline - x.elapsed(t), 0) for x in self._timed(eng, t)]
+        due = self._due_times(eng, t)
         return float(min(due)) if due else None
 
     def next_check(self) -> float | None:
@@ -348,8 +348,7 @@ class NormsMonitor:
         obs = self._trace.observations
         t = obs[-1].t
         times = []
-        for x in self._timed(eng, t):
-            times.append(_after(t + max(x.deadline - x.elapsed(t), 0)))
+        times.extend(_after(d) for d in self._due_times(eng, t))
         for x in eng.norms:
             if not x.frozen and x.state == "active" and x.content.kind == "predicate":
                 times.extend(self._decided_after(eng, obs[k].t, x.content.expr)
@@ -378,6 +377,18 @@ class NormsMonitor:
                 if x.state == "active" and not x.frozen and x.deadline is not None
                 and x.d.kind in ("obligation", "prohibition")
                 and x.elapsed(t) <= x.deadline]
+
+    @classmethod
+    def _due_times(cls, eng: Any, t: float) -> list:
+        """When the deadlines of `_timed` pass (t is the clock now), and
+        those of the suspended obligations and prohibitions whose
+        suspension has a period: they pass that long after the period
+        ends (docs/design/suspend-period.md)."""
+        due = [t + max(x.deadline - x.elapsed(t), 0) for x in cls._timed(eng, t)]
+        due.extend(x.resume_at + max(x.deadline - x.elapsed(t), 0) for x in eng.norms
+                   if x.state == "suspended" and x.resume_at is not None and not x.frozen
+                   and x.deadline is not None and x.d.kind in ("obligation", "prohibition"))
+        return due
 
     @classmethod
     def _span(cls, eng: Any, expr: Any) -> tuple:
@@ -724,7 +735,7 @@ class NormsMonitor(NormsMonitor):
         if eng.ended_at is not None or not self._clock.in_force_now:
             return None
         o = self._trace.observations[-1]
-        due = [o.c + max(x.deadline - x.elapsed(o.c), 0) for x in self._timed(eng, o.c)]
+        due = self._due_times(eng, o.c)
         return float(min(due) - o.c + o.t) if due else None
 
     def next_check(self) -> float | None:
@@ -736,8 +747,7 @@ class NormsMonitor(NormsMonitor):
         obs = self._trace.observations
         t, c = obs[-1].t, obs[-1].c
         exact = []
-        for x in self._timed(eng, c):
-            exact.append(c + max(x.deadline - x.elapsed(c), 0))
+        exact.extend(self._due_times(eng, c))
         for x in eng.norms:
             if not x.frozen and x.state == "active" and x.content.kind == "predicate":
                 exact.extend(obs[k].c + self._span(eng, x.content.expr)[0] for k in x.candidates)
@@ -1139,7 +1149,7 @@ class NormsMonitor(NormsMonitor):
         if eng.ended_at is not None or not self._run.in_force_now:
             return None
         o = self._trace.observations[-1]
-        due = [o.c + max(x.deadline - x.elapsed(o.c), 0) for x in self._timed(eng, o.c)]
+        due = self._due_times(eng, o.c)
         return float(min(due) - o.c + o.t) if due else None
 
     def next_check(self) -> float | None:
@@ -1151,8 +1161,7 @@ class NormsMonitor(NormsMonitor):
         obs = self._trace.observations
         t, c = obs[-1].t, obs[-1].c
         exact = []
-        for x in self._timed(eng, c):
-            exact.append(c + max(x.deadline - x.elapsed(c), 0))
+        exact.extend(self._due_times(eng, c))
         for x in eng.norms:
             if not x.frozen and x.state == "active" and x.content.kind == "predicate":
                 exact.extend(obs[k].c + self._span(eng, x.content.expr)[0] for k in x.candidates)

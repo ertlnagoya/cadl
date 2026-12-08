@@ -1,0 +1,35 @@
+# The IW3IP case of a suspension with a period (docs/design/suspend-period.md):
+# the review board must review an audit record within 24 hours, and may
+# postpone the review once for 72 hours. After the 72 hours the review is
+# due again, with the time left of its 24 hours.
+
+sos:
+  name: ReviewPostponed
+  extensions:
+    - norms: 0.1
+  actors:
+    - {id: Board, role: review_board}
+    - {id: Operator, role: platform_operator}
+  contracts:
+    - id: REVIEW
+      parties: [Board, Operator]
+      norms:
+        - id: review
+          kind: obligation
+          bearer: Board
+          trigger: "Operator -> Board : audit_record"
+          content: "Board -> Operator : review"
+          deadline: 24h
+          on_violation: {severity: Major}
+        - id: postpone
+          kind: power
+          bearer: Board
+          content: "Board -> Operator : postpone"
+          effects:
+            suspend: [review]
+            for: 72h
+        - id: resume_review
+          kind: power
+          bearer: Board
+          content: "Board -> Operator : resume"
+          effects: {resume: [review]}

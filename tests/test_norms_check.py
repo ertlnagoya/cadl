@@ -615,6 +615,9 @@ CASES = [
     (str(EXAMPLES / "norms_check_quantifiers.cadl"), {"members": ["ROBOT=2"]}),
     ("LINEAR", LINEAR_KW),
     (str(EXAMPLES / "norms_check_linear.cadl"), {"members": ["ROBOT=2"]}),
+    # suspensions with a period (effects.for, docs/design/suspend-period.md)
+    (str(Path(__file__).parent / "data" / "suspend_period_review.cadl"), {}),
+    (str(Path(__file__).parent / "data" / "norms_check_suspend_for.cadl"), {}),
 ]
 
 

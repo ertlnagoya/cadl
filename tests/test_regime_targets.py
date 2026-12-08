@@ -42,7 +42,9 @@ from cadl.norms_eval import evaluate, parse_trace_regimes, regime_bindings
 from cadl.parser import parse, parse_file
 
 from tests import norms_targets_support as S
-from tests.test_norms_monitor import _RICH, _ROBOT, EXAMPLE, RICH, _random_trace
+from tests.test_norms_monitor import (
+    _RICH, _ROBOT, _SUSPEND_FOR, EXAMPLE, RICH, SUSPEND_FOR, _random_trace,
+)
 from tests.test_regime_runtime import REGIMES, _with_random_regimes, _with_regimes
 
 ROOT = Path(__file__).parent.parent
@@ -60,7 +62,8 @@ def _count(default: int) -> int:
     return int(os.environ.get("CADL_REGIME_TARGET_TRACES", default))
 
 
-SETS = {"robot": (EXAMPLE, "DELIVERY_SLA", _ROBOT), "rich": (RICH, "C", _RICH)}
+SETS = {"robot": (EXAMPLE, "DELIVERY_SLA", _ROBOT), "rich": (RICH, "C", _RICH),
+        "suspend_for": (SUSPEND_FOR, "C", _SUSPEND_FOR)}
 
 
 def _sos(which: str):
@@ -140,7 +143,7 @@ def test_solidity_monitor_reads_the_regime():
 # === OPA ===========================================================================
 
 @needs_opa
-@pytest.mark.parametrize("which,seed", [("robot", 3), ("rich", 4)])
+@pytest.mark.parametrize("which,seed", [("robot", 3), ("rich", 4), ("suspend_for", 5)])
 def test_rego_monitor_against_the_python_monitor(which, seed, tmp_path):
     sos, c, vocab = _sos(which)
     rng = random.Random(seed)
@@ -184,7 +187,7 @@ def test_rego_reported_times_are_times_of_the_trace(tmp_path):
 # === Solidity ======================================================================
 
 @needs_evm
-@pytest.mark.parametrize("which,seed", [("robot", 11), ("rich", 12)])
+@pytest.mark.parametrize("which,seed", [("robot", 11), ("rich", 12), ("suspend_for", 13)])
 def test_solidity_monitor_on_an_evm(which, seed, tmp_path):
     sos, c, vocab = _sos(which)
     rng = random.Random(seed)

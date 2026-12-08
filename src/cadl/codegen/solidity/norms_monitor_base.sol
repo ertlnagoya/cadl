@@ -1815,6 +1815,10 @@ library CadlNormsItems {
 uint8 constant INACTIVE = 0;
 uint8 constant ACTIVE = 1;
 uint8 constant SUSPENDED = 2;
+// Whether a power of the contract suspends for a period (effects.for); the
+// generator writes false when none does, and the compiler drops the code of
+// periods, which then costs no gas.
+bool constant HAS_PERIODS = true;
 uint8 constant FULFILLED = 3;
 uint8 constant VIOLATED = 4;
 uint8 constant DISCHARGED = 5;
@@ -1841,6 +1845,9 @@ struct NormDef {
     string severity; bool hasSanction; string sanction; int256 reparation;
     bool hasReparationId; string reparationId; bool hasTransition; string transition;
     uint256[] activate; uint256[] suspend; uint256[] resume; uint256[] discharge;
+    // effects.for: the period of the suspensions this power makes
+    // (seconds * SCALE), when hasSuspendFor
+    bool hasSuspendFor; int256 suspendFor;
     // a content with one temporal operator (1, see `temporals`), two or
     // more or a nested one (2, see `multis`), one decided per observation
     // (3, see `generals`), or none (0)
@@ -1851,6 +1858,8 @@ struct ActorDecl { bool declared; bool isIndexed; bool hasLo; int256 lo; bool ha
 struct NormRec {
     uint8 state; uint8 verdict; bool hasAt; int256 activatedAt; int256 act; bool hasSince;
     int256 since; int256 before; uint256 from;
+    // the end of the period of a suspension (effects.for), when hasRu
+    bool hasRu; int256 ru;
 }
 struct Ev { string name; bool hasPerformer; string performer; string source; }
 struct Act { string content; string performer; string desc; }
@@ -1903,6 +1912,7 @@ function setSt(Monitor storage m, uint256 i, uint8 st, uint256 n, int256 t) {
     NormRec storage r = m.recs[i];
     if (r.state == ACTIVE && r.hasSince) r.before += t - r.since;
     r.state = st;
+    if (HAS_PERIODS) r.hasRu = false;
     if (st == ACTIVE) {
         r.since = t;
         r.hasSince = true;
@@ -1914,6 +1924,17 @@ function setSt(Monitor storage m, uint256 i, uint8 st, uint256 n, int256 t) {
         CadlNormsWindows.clear(m.windows[i]);
         CadlNormsMulti.clear(m.multis[i]);
         if (m.hasGeneral) CadlNormsMulti.gclear(m.generals[i]);
+    }
+}
+
+// Before anything else at observation n (time t): the suspensions whose
+// period (effects.for) has run out end, each as of the end of its period
+// (docs/design/suspend-period.md).
+function resumeDue(Monitor storage m, uint256 n, int256 t) {
+    if (!HAS_PERIODS) return;
+    for (uint256 i = 0; i < m.recs.length; i++) {
+        NormRec storage r = m.recs[i];
+        if (r.state == SUSPENDED && r.hasRu && r.ru <= t) setSt(m, i, ACTIVE, n, r.ru);
     }
 }
 
@@ -2021,6 +2042,8 @@ library CadlNormsActs {
             NormRec storage r = m.recs[i];
             h = keccak256(abi.encode(h, r.state, r.verdict, r.hasAt, r.activatedAt, r.act,
                                      r.hasSince, r.since, r.before, r.from));
+            // the end of a period (effects.for), only for a monitor that has one
+            if (HAS_PERIODS) h = keccak256(abi.encode(h, r.hasRu, r.ru));
         }
         for (uint256 i = 0; i < m.assumeRecs.length; i++) {
             ItemRec storage r = m.assumeRecs[i];
@@ -2159,11 +2182,21 @@ library CadlNormsActs {
             any = true;
             emit PowerExercised(d.id, act.performer, act.desc, t);
             applyEffects(m, d.activate, INACTIVE, INACTIVE, ACTIVE, n, t);
-            applyEffects(m, d.suspend, ACTIVE, ACTIVE, SUSPENDED, n, t);
+            applySuspend(m, d, n, t);
             applyEffects(m, d.resume, SUSPENDED, SUSPENDED, ACTIVE, n, t);
             applyEffects(m, d.discharge, ACTIVE, SUSPENDED, DISCHARGED, n, t);
         }
         if (!any) emit Unauthorised(act.desc, act.performer, t);
+    }
+
+    /// effects.suspend, with the period of effects.for when there is one
+    function applySuspend(Monitor storage m, NormDef storage d, uint256 n, int256 t) internal {
+        for (uint256 k = 0; k < d.suspend.length; k++) {
+            uint256 x = d.suspend[k];
+            if (m.recs[x].state != ACTIVE) continue;
+            setSt(m, x, SUSPENDED, n, t);
+            if (d.hasSuspendFor) { m.recs[x].hasRu = true; m.recs[x].ru = t + d.suspendFor; }
+        }
     }
 
     function applyEffects(Monitor storage m, uint256[] storage targets, uint8 from1, uint8 from2, uint8 to, uint256 n, int256 t) internal {
@@ -2480,6 +2513,15 @@ abstract contract CadlNormsMonitorBase {
             int256 at_ = m.lastT + d.deadline - el;
             if (!has || at_ < due) { has = true; due = at_; }
         }
+        // the suspended ones whose suspension has a period: that long after it
+        for (uint256 i = 0; HAS_PERIODS && i < m.normDefs.length; i++) {
+            NormDef storage d = m.normDefs[i];
+            NormRec storage r = m.recs[i];
+            if (!d.hasDeadline || r.state != SUSPENDED || !r.hasRu
+                || (d.kind != OBLIGATION && d.kind != PROHIBITION)) continue;
+            int256 at_ = r.ru + (r.before < d.deadline ? d.deadline - r.before : int256(0));
+            if (!has || at_ < due) { has = true; due = at_; }
+        }
     }
 
     // =========================================================================
@@ -2493,6 +2535,7 @@ abstract contract CadlNormsMonitorBase {
                 if (d.trigger < 0 && !d.target) setSt(m, i, ACTIVE, n, t);
             }
         }
+        resumeDue(m, n, t);
         bool was = m.failed;
         m.failed = CadlNormsItems.step(m.assumeItems, m.assumeRecs, m.guaranteeItems, m.guaranteeRecs, m.data, n, was);
         if (m.failed && !was) m.failedAt = t;
@@ -2582,6 +2625,7 @@ abstract contract CadlNormsMonitorBase {
     }
 
     function settle(uint256 n, int256 t) internal {
+        resumeDue(m, n, t);
         CadlNormsActs.settle(m, n, t);
     }
 

@@ -452,7 +452,7 @@ lc := model.lifecycle
 
 init_norm(i, nd) := {
 	"id": nd.id, "state": "inactive", "verdict": "pending", "at": null, "act": null,
-	"since": null, "before": qz, "from": 0, "cands": [],
+	"since": null, "before": qz, "from": 0, "cands": [], "ru": null,
 }
 
 init_item := {"value": null, "seen": false, "verdict": "pending", "time": null}
@@ -793,7 +793,20 @@ setst(rec, new, tt, k, fa) := object.union(rec, {
 	"at": at_of(rec, new, tt),
 	"act": at_of({"at": rec.act}, new, k),
 	"cands": cands_of(rec, new),
+	"ru": null,
 })
+
+# The end of the period of a suspension (effects.for): a suspended norm whose
+# resumption time `ru` is at or before tt becomes active as of `ru`, before
+# anything else of the observation (docs/design/suspend-period.md). A state
+# stored without `ru` reads it as null.
+resume_rec(rec, tt, k, fa) := setst(rec, "active", rec.ru, k, fa) if {
+	rec.state == "suspended"
+	object.get(rec, "ru", null) != null
+	qle(rec.ru, tt)
+} else := rec
+
+resumed(norms, tt, k, fa) := [resume_rec(rec, tt, k, fa) | some rec in norms]
 
 since_of(rec, new, tt) := tt if {
 	new == "active"
@@ -813,7 +826,7 @@ set_now(rec, new) := setst(rec, new, tq, n, FA)
 # step 0: the norms without trigger that are not activated by a violation or power
 N0 := [start_norm(S.norms[i], nd) | some i, nd in model.norms] if {
 	first
-} else := S.norms
+} else := resumed(S.norms, tq, n, FA)
 
 start_norm(rec, nd) := set_now(rec, "active") if {
 	nd.trigger == null
@@ -891,14 +904,29 @@ exercised := [{"t": t, "power": model.norms[h].id, "performer": a.perf, "act": a
 	some h in holders(a)
 ]
 
-ops := [[target, kname] |
+ops := [[target, kname, op_period(h, kname)] |
 	some a in acts
 	some h in holders(a)
 	some kname in _KINDS
 	some target in model.norms[h].effects[kname]
 ]
 
+op_period(h, kname) := object.get(model.norms[h], "suspend_for", null) if {
+	kname == "suspend"
+} else := null
+
 power_seq(i) := [o[1] | some o in ops; o[0] == i]
+
+# the period of the suspension that leaves norm i suspended after step 2:
+# that of the first suspend after the last resume (a later suspend of a
+# suspended norm does nothing, F.5 item 7)
+power_period(i) := p if {
+	seq := [o | some o in ops; o[0] == i]
+	res := [j | some j, o in seq; o[1] == "resume"]
+	lo := max(array.concat([0 - 1], res)) + 1
+	sus := [o[2] | some j, o in seq; j >= lo; o[1] == "suspend"]
+	p := sus[0]
+} else := null
 
 first_index(seq, x) := min([i | some i, v in seq; v == x])
 
@@ -926,7 +954,22 @@ power_apply(rec, seq) := rec if {
 	rec.state in {"active", "suspended"}
 } else := rec
 
-N1 := [power_apply(N0[i], power_seq(i)) | some i, _ in model.norms]
+N1 := [timed(N0[i], power_apply(N0[i], power_seq(i)), i) | some i, _ in model.norms]
+
+# a norm that step 2 suspends (from active, also after resuming it) gets the
+# resumption time of the period of that suspension, or none
+timed(before, after, i) := object.union(after, {"ru": ru_after(i)}) if {
+	after.state == "suspended"
+	resuspended(before, i)
+} else := after
+
+resuspended(before, i) if before.state != "suspended"
+
+resuspended(before, i) if "resume" in power_seq(i)
+
+ru_after(i) := qadd(tq, power_period(i)) if {
+	power_period(i) != null
+} else := null
 
 # --- triggers (step 3) ---------------------------------------------------------
 
@@ -1221,15 +1264,28 @@ ok_of(st) := false if {
 
 due(rec, nd, tt) := qadd(tt, qmax0(qsub(nd.deadline, elapsed(rec, tt))))
 
+# the times at which the deadlines pass (on the time of the core), of the
+# norms `norms` of the model: those of the active obligations and
+# prohibitions whose deadline has not yet been found to have passed, and
+# those of the suspended ones whose suspension has a period, which pass
+# that long after the period ends (docs/design/suspend-period.md)
+dues_of(st, norms) := array.concat([due(st.norms[i], nd, st.t) |
+	some i, nd in norms
+	nd.deadline != null
+	nd.kind in {"obligation", "prohibition"}
+	st.norms[i].state == "active"
+	qle(elapsed(st.norms[i], st.t), nd.deadline)
+], [qadd(st.norms[i].ru, qmax0(qsub(nd.deadline, st.norms[i].before))) |
+	some i, nd in norms
+	nd.deadline != null
+	nd.kind in {"obligation", "prohibition"}
+	st.norms[i].state == "suspended"
+	object.get(st.norms[i], "ru", null) != null
+])
+
 next_deadline(st) := qf(first) if {
 	not st.ended
-	dues := [due(st.norms[i], nd, st.t) |
-		some i, nd in model.norms
-		nd.deadline != null
-		nd.kind in {"obligation", "prohibition"}
-		st.norms[i].state == "active"
-		qle(elapsed(st.norms[i], st.t), nd.deadline)
-	]
+	dues := dues_of(st, model.norms)
 	some first in dues
 	every d in dues {
 		qle(first, d)
@@ -1295,7 +1351,7 @@ step_result := {
 }
 
 # end() of the Python monitor: settle at the last observation received
-finish_norms := settled(S.norms, S.t, S.n - 1, S.failed_at)
+finish_norms := settled(resumed(S.norms, S.t, S.n - 1, S.failed_at), S.t, S.n - 1, S.failed_at)
 
 finish_state := object.union(S, {
 	"ended": true, "end_index": S.n - 1, "buffer": [],
