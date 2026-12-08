@@ -132,6 +132,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   of the runtime code are 16 150 bytes for the monitor (17 250 before)
   and 15 700 for `CadlNormsActs` (12 200 before).
 
+### Fixed
+
+- `cadl norms-check`: the generated PRISM model was not the same from one
+  run to the next. The arguments of AND and OR were sorted by `id()`, so
+  the case splits followed memory addresses; the same pair of versions
+  gave between 3.0 MB and 11.2 MB of PRISM text. They are now sorted by
+  the order in which the nodes were created, and the model is the same on
+  every run. The size of a node is also kept between calls instead of
+  recomputed for every split, which makes building the model about a
+  third faster.
+
 ## [0.3.54] — 2026-12-04
 
 ### Fixed

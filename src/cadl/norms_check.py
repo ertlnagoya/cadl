@@ -142,12 +142,17 @@ class NormsCheckTimeout(NormsCheckError):
 
 class _IR:
     """Folding constructors of interned expressions: equal expressions are
-    the same object, so that the memo tables below key on identity."""
+    the same object, so that the memo tables below key on identity. Every
+    node keeps a serial number, its order of creation, by which the
+    arguments of AND and OR are sorted: ordering by id() would make the
+    case splits, and so the model, depend on memory addresses."""
 
     def __init__(self, ranges: dict, bools: set) -> None:
         self.ranges = ranges          # int variable -> (lo, hi)
         self.bools = bools            # boolean variables
         self._table: dict = {}
+        self._serial: dict = {}       # id(node) -> order of creation
+        self._size_memo: dict = {}
         self._subst_memo: dict = {}
         self._split_memo: dict = {}
         self.TRUE = self.C(True)
@@ -157,6 +162,7 @@ class _IR:
         got = self._table.get(key)
         if got is None:
             self._table[key] = got = node
+            self._serial[id(node)] = len(self._serial)
         return got
 
     def C(self, v: Any) -> tuple:
@@ -207,7 +213,7 @@ class _IR:
             if i[0] == "not" and (id(i[1]) in ids or (
                     i[1][0] == kind and all(id(z) in ids for z in i[1][1:]))):
                 return self.C(not unit)
-        out.sort(key=id)
+        out.sort(key=lambda i: self._serial[id(i)])
         return self.node(kind, *out)
 
     def AND(self, *xs: tuple) -> tuple:
@@ -316,16 +322,15 @@ class _IR:
         memo[id(e)] = r
         return r
 
-    def size(self, e: tuple, memo: dict | None = None) -> int:
+    def size(self, e: tuple) -> int:
         """The number of nodes of e written as a tree."""
-        if memo is None:
-            memo = {}
+        memo = self._size_memo
         got = memo.get(id(e))
         if got is None:
             if e[0] in ("c", "v"):
                 got = 1
             else:
-                got = 1 + sum(self.size(x, memo) for x in e[1:] if isinstance(x, tuple))
+                got = 1 + sum(self.size(x) for x in e[1:] if isinstance(x, tuple))
             memo[id(e)] = got
         return got
 

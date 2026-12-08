@@ -760,6 +760,13 @@ class TestExpressions:
 # === The PRISM text ========================================================
 
 class TestPrismText:
+    def test_same_text_on_every_build(self):
+        # the case splits used to depend on the memory addresses of the
+        # nodes, so that two builds of the same file gave different models
+        texts = [build_model(load_version(str(ROBOT)), bindings=["i=2"]).prism_text()
+                 for _ in range(2)]
+        assert texts[0] == texts[1]
+
     def test_header_labels_and_ranges(self):
         _sos, m, pm = model_of(str(ROBOT), bindings=["i=2"])
         text = m.prism_text()
