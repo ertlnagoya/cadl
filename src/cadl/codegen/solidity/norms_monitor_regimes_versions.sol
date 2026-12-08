@@ -51,6 +51,7 @@ abstract contract CadlNormsMonitorRegimesVersions is CadlNormsMonitorBase {
     modifier onlyOrchestrator() {
         require(msg.sender == orchestrator, "only the orchestrator");
         _;
+        _commit();
     }
 
     /// The orchestrator is `orchestrator_`, or the deployer when it is the zero address.
