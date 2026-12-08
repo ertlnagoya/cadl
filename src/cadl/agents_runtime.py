@@ -661,8 +661,9 @@ class _BoundaryEngine(_Engine):
     def _base_amend(self, n: int, name: Any) -> None:
         super()._amend(n, name)
 
-    def _set(self, norm, n: int, state: str, reason: str, log: bool = True) -> None:
-        t = self._clock(n)
+    def _set(self, norm, n: int, state: str, reason: str, log: bool = True,
+             at: Any = None) -> None:
+        t = self._clock(n) if at is None else at
         excused = False
         if state == "violated" and norm.d.kind == "prohibition":
             remaining = None
@@ -675,7 +676,7 @@ class _BoundaryEngine(_Engine):
             if norm.deadline is not None and norm.elapsed(t) > norm.deadline:
                 due = t - (norm.elapsed(t) - norm.deadline)
             excused = self.owner._blocked(self.inst, norm, self._at(due, n))
-        super()._set(norm, n, state, reason, log)
+        super()._set(norm, n, state, reason, log, at)
         if excused and norm.verdict == "violated":
             norm.verdict = "excused"
             norm.reason += "; excused: the contract denied or held the content (G.5)"
@@ -702,6 +703,11 @@ class _BoundaryEngine(_Engine):
             if not k["on"]:
                 continue
             if n > k["from"]:
+                # the period of a timed suspension ran out before this step
+                if k["suspended"] and k.get("resume_at") is not None and k["resume_at"] <= t:
+                    k["suspended"] = False
+                    k["since"] = k["resume_at"]
+                    k["resume_at"] = None
                 for e in self.timeline[self._mark:]:
                     power = self.by_id.get(e.get("norm")) if e["kind"] == "power" else None
                     eff = power.d.effects if power is not None else None
@@ -711,9 +717,13 @@ class _BoundaryEngine(_Engine):
                         k["suspended"] = True
                         if k["remaining"] is not None:
                             k["remaining"] -= t - k["since"]
+                        period = getattr(eff, "suspend_for_ms", None)
+                        k["resume_at"] = (None if period is None
+                                          else t + Fraction(period, 1000))
                     if nid in eff.resume and k["suspended"]:
                         k["suspended"] = False
                         k["since"] = t
+                        k["resume_at"] = None
                     if nid in eff.discharge:
                         k["on"] = False
                 if (k["on"] and not k["suspended"] and k["remaining"] is not None
@@ -902,6 +912,7 @@ class _BoundaryRegimeEngine(_BoundaryEngine, _RegimeEngine):
         self._amend_violated = []
         if n == 0:
             self._start()          # the instance starts and ends here
+        self._resume_due(n)
         if o.amend:
             self._amend(n, o.amend)
         self._check_state(n)

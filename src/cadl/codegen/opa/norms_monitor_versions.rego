@@ -495,6 +495,10 @@ w_k_now := w_k if {
 	w_k > W.current
 } else := W.current
 
+# the suspensions whose period (effects.for) ran out by tt end before the
+# amendments of the observation (docs/design/suspend-period.md)
+w_resumed(st, tt, k) := w_set(st, {"core": w_set(st.core, {"norms": resumed(st.core.norms, tt, k, st.core.failed_at)})})
+
 # one amendment of the chain, when the path has it
 w_amend_at(st, path, i, tt, k) := st if {
 	i >= count(path)

@@ -1,0 +1,6 @@
+{"t": 0}
+{"t": 3600, "messages": [{"from": "Operator", "to": "Board", "name": "audit_record"}]}
+{"t": 7200, "messages": [{"from": "Board", "to": "Operator", "name": "postpone"}]}
+{"t": 180000}
+{"t": 300000}
+{"t": 400000}

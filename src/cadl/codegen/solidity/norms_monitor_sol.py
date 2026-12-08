@@ -129,8 +129,8 @@ SOLC_CHECKED = ("0.8.24", "0.8.37")
 # and with 200 runs, plus 3 %; tests/test_norms_monitor_targets.py checks
 # them against solc. From cadl 0.3.55 settle and onViolation are in
 # CadlNormsActs (the monitor was 17 250 bytes, CadlNormsActs 12 200).
-RUNTIME_ESTIMATE = {"monitor": 16280, "CadlNormsValues": 7810, "CadlNormsEval": 11550,
-                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 16710,
+RUNTIME_ESTIMATE = {"monitor": 16420, "CadlNormsValues": 7810, "CadlNormsEval": 11550,
+                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 17110,
                     "CadlNormsMulti": 16270}
 
 
@@ -294,6 +294,26 @@ def estimated_creation_gas(text: str) -> int:
     runtime = runtime_estimate(text)["monitor"]
     ctor = _CTOR_GAS[_kind(text)] + sum(_CTOR_GAS[k] * v for k, v in _ctor_features(text).items())
     return int(53000 + 16 * init + 2 * (-(-init // 32)) + 200 * runtime + _CTOR_MARGIN * ctor)
+
+
+_PERIODS_ON = "bool constant HAS_PERIODS = true;"
+
+
+def _periods(text: str, on: bool) -> str:
+    """The base with the code of periods (effects.for) kept only when a power
+    of the contract (in some version) suspends for a period: without one it
+    costs no gas."""
+    assert text.count(_PERIODS_ON) == 1
+    return text if on else text.replace(_PERIODS_ON, "bool constant HAS_PERIODS = false;")
+
+
+def _suspend_for_lines(nd: dict) -> list[str]:
+    """The period of the suspensions of a power (effects.for), if any
+    (docs/design/suspend-period.md)."""
+    if nd.get("suspend_for") is None:
+        return []
+    return ["        d.hasSuspendFor = true;",
+            f"        d.suspendFor = {scaled(nd['suspend_for'], 'effects.for')};"]
 
 
 def monitor_name(contract_id: str) -> str:
@@ -773,6 +793,7 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef,
             norm_lines.append(f"        d.transition = {_s(nd['transition'])};")
         for kind in EFFECT_KINDS:
             norm_lines += [f"        d.{kind}.push({x});" for x in nd["effects"][kind]]
+        norm_lines += _suspend_for_lines(nd)
     rule_lines = []
     for r in ir["rules"]:
         when = -1 if r["error"] else term(r["when"])
@@ -800,7 +821,7 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef,
         body += [f"        _regime({_s(r)}, {str(r in regimes['out']).lower()});"
                  for r in regimes["regimes"]]
     name = sol_name
-    base = _base(regimes)
+    base = _periods(_base(regimes), any(nd.get("suspend_for") is not None for nd in ir["norms"]))
     lines = [
         "// SPDX-License-Identifier: Apache-2.0",
         f"// Norms monitor of contract {sanitize_id(contract.id)} (Appendix F of the CADL",
@@ -1351,6 +1372,7 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
                 version_lines.append(f"        d.transition = {_s(nd['transition'])};")
             for kind in EFFECT_KINDS:
                 version_lines += [f"        d.{kind}.push({x});" for x in nd["effects"][kind]]
+            version_lines += _suspend_for_lines(nd)
             d = src[nd["id"]]
             how = d.on_amendment or "carry_over"
             if _ON_AMENDMENT.get(how, 0):
@@ -1390,7 +1412,8 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
         f"// Checked with solc {' and '.join(SOLC_CHECKED)}.",
         f"pragma solidity >={SOLC_CHECKED[0]} <={SOLC_CHECKED[1]};",
         "",
-        _versions_base(regimes),
+        _periods(_versions_base(regimes),
+                 any(nd.get("suspend_for") is not None for s in shifted for nd in s["norms"])),
         "",
         "// The model of the contract in every version: the constructor fills it.",
         f"contract {name} is {parent} {{",

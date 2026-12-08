@@ -345,6 +345,13 @@ class PowerEffects:
     suspend: list[str] = field(default_factory=list)
     resume: list[str] = field(default_factory=list)
     discharge: list[str] = field(default_factory=list)
+    # `for:`: the period of the suspensions this power makes, in
+    # milliseconds (None: until resumed); see docs/design/suspend-period.md.
+    suspend_for_ms: int | None = None
+    # A `for:` that is not a positive duration, as written (N-5).
+    invalid_for: str | None = None
+    # Keys of `effects:` that are none of the above, as written (N-5).
+    unknown_keys: list[str] = field(default_factory=list)
 
 
 # === Agent governance extension (Appendix G, agents 0.1) ===

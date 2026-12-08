@@ -1885,6 +1885,9 @@ class _NormInst:
         self.elapsed_before: Any = 0       # active time before the current stretch
         self.elapsed_start: Any = 0        # active time counted at activation (transform)
         self.judge_from = 0
+        # The time (on the clock of the deadlines) at which a suspension
+        # with a period ends (`effects.for`), or None.
+        self.resume_at: Any = None
         self.candidates: list[int] = []    # observations whose content is undecided
         self.time: float | None = None
         self.reason = self.frozen or "not activated"
@@ -2040,9 +2043,19 @@ class _Engine:
     def _log(self, n: int, kind: str, text: str, **more: Any) -> None:
         self.timeline.append({"t": self.obs[n].t, "kind": kind, "text": text, **more})
 
-    def _set(self, norm: _NormInst, n: int, state: str, reason: str, log: bool = True) -> None:
-        t = self.obs[n].t
+    def _real(self, x: Any, n: int) -> Any:
+        """The time of the trace at the time x of the deadlines (they are
+        the same without regimes)."""
+        return x
+
+    def _set(self, norm: _NormInst, n: int, state: str, reason: str, log: bool = True,
+             at: Any = None) -> None:
+        """Change the state of a norm instance at observation n, or at the
+        earlier time `at` (on the clock of the deadlines) at which it
+        happened (the end of the period of a suspension)."""
+        t = self.obs[n].t if at is None else at
         old = norm.state
+        norm.resume_at = None
         if old == "active" and norm.active_since is not None:
             norm.elapsed_before += t - norm.active_since
         norm.state = state
@@ -2062,7 +2075,21 @@ class _Engine:
         norm.history.append({"t": t, "from": old, "state": state, "reason": reason})
         if log:
             self._log(n, "norm", f"{norm.d.id}: {old} -> {state} ({reason})",
-                      norm=norm.d.id, state=state)
+                      norm=norm.d.id, state=state, **({} if at is None else {"t": t}))
+
+    def _resume_due(self, n: int) -> None:
+        """Before anything else at observation n: the suspensions whose
+        period (`effects.for`) has run out by then end, each at the time
+        at which its period ended, in the order of those times
+        (docs/design/suspend-period.md)."""
+        now = self._now(n)
+        due = [x for x in self.norms if x.state == "suspended" and x.resume_at is not None
+               and x.resume_at <= now]
+        for x in sorted(due, key=lambda x: x.resume_at):
+            at = x.resume_at
+            self._set(x, n, "active",
+                      f"the period of the suspension ended at t={_fmt_t(self._real(at, n))}",
+                      at=at)
 
     def _is_bearer(self, norm: _NormInst, performer: str | None, n: int) -> bool:
         if performer is None or norm.bearer_ref is None:
@@ -2230,7 +2257,7 @@ class _Engine:
         self._warn_frozen(inst)
         for attr in ("state", "verdict", "activated_at", "activated_index", "active_since",
                      "elapsed_before", "judge_from", "time", "history", "elapsed_start",
-                     "count"):
+                     "count", "resume_at"):
             setattr(inst, attr, getattr(o, attr))
         if hasattr(o, "clocks"):
             inst.clocks = o.clocks
@@ -2281,6 +2308,7 @@ class _Engine:
         o = self.obs[n]
         if n == 0:
             self._start()
+        self._resume_due(n)                           # before F.6 and step 1
         self._amend_violated = []
         if o.amend:
             self._amend(n, o.amend)                   # F.6, before step 1
@@ -2416,6 +2444,7 @@ class _Engine:
                 if eff is None:
                     continue
                 why = f"power {p.d.id} exercised by {performer}"
+                period = getattr(eff, "suspend_for_ms", None)
                 for names, source, target in (
                     (eff.activate, ("inactive",), "active"),
                     (eff.suspend, ("active",), "suspended"),
@@ -2425,7 +2454,11 @@ class _Engine:
                     for name in names:
                         norm = self.by_id.get(name)
                         if norm is not None and not norm.frozen and norm.state in source:
-                            self._set(norm, n, target, why)
+                            if target == "suspended" and period is not None:
+                                self._set(norm, n, target, f"{why}, for {_fmt_d(period)}")
+                                norm.resume_at = self._now(n) + Fraction(period, 1000)
+                            else:
+                                self._set(norm, n, target, why)
 
     def _triggers(self, n: int, created: list[dict]) -> None:
         for norm in self.norms:
@@ -2950,6 +2983,7 @@ class _RegimeEngine(_Engine):
         self._check_state(n)
         if n == 0:
             self._start()          # the instance starts and ends here
+        self._resume_due(n)
         if self.lifecycle and o.state_after in self.lifecycle.terminal:
             reason = f"terminal state {o.state_after}"
         elif o.end is True:
@@ -2962,10 +2996,12 @@ class _RegimeEngine(_Engine):
     def _amend(self, n: int, name: str) -> None:
         raise NormsEvalError(_REGIMES_NO_AMEND)
 
-    def _set(self, norm: _NormInst, n: int, state: str, reason: str, log: bool = True) -> None:
+    def _set(self, norm: _NormInst, n: int, state: str, reason: str, log: bool = True,
+             at: Any = None) -> None:
         o = self.obs[n]
-        t, c = o.t, o.c
+        t, c = (o.t, o.c) if at is None else (self._real(at, n), at)
         old = norm.state
+        norm.resume_at = None
         if old == "active" and norm.active_since is not None:
             norm.elapsed_before += c - norm.active_since
         norm.state = state
@@ -2986,7 +3022,7 @@ class _RegimeEngine(_Engine):
         norm.clocks.append(c)
         if log:
             self._log(n, "norm", f"{norm.d.id}: {old} -> {state} ({reason})",
-                      norm=norm.d.id, state=state)
+                      norm=norm.d.id, state=state, **({} if at is None else {"t": t}))
 
     def _judge(self, n: int, created: list[dict]) -> list[_NormInst]:
         c = self.obs[n].c
@@ -3818,6 +3854,7 @@ class _VersionRegimeEngine(_RegimeEngine):
         self._amend_violated = []
         if n == 0:
             self._start()          # the instance starts and ends here
+        self._resume_due(n)
         if o.amend:
             self._amend(n, o.amend)
         self._check_state(n)
