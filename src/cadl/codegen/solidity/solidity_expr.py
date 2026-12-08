@@ -117,7 +117,7 @@ def expr_to_solidity(expr: Expression, ctx: SolidityContext | None = None) -> st
 
     if isinstance(expr, DurationLiteral):
         # Convert to seconds for Solidity
-        multipliers = {"ms": 1, "s": 1000, "min": 60000, "h": 3600000}
+        multipliers = {"ms": 1, "s": 1000, "min": 60000, "h": 3600000, "d": 86400000}
         ms = expr.value * multipliers.get(expr.unit, 1)
         return str(ms)
 
