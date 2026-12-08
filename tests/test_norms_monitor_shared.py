@@ -170,8 +170,10 @@ def test_evm_every_part_with_a_shared_model(tmp_path, monkeypatch):
 
 
 def test_cli_shared_model(tmp_path):
-    """`--shared-model` writes the data contracts, the implementation and the
-    factory into the monitor's file and reports the size of the model."""
+    """The shared form is the default (`--shared-model` names it): the data
+    contracts, the implementation and the factory are in the monitor's file
+    and the size of the model is reported; `--per-instance` gives one monitor
+    per instance."""
     import subprocess
     import sys
     out = tmp_path / "out"
@@ -182,9 +184,15 @@ def test_cli_shared_model(tmp_path):
     text = (out / "DeliverySlaNormsMonitor.sol").read_text()
     assert "contract CadlNormsMonitorFactory" in text
     assert "contract DeliverySlaNormsMonitorData0" in text
+    default = subprocess.run([sys.executable, "-m", "cadl.cli", "codegen", str(EXAMPLE), "-t", "solidity",
+                              "-o", str(tmp_path / "default")], capture_output=True, text=True)
+    assert default.returncode == 0, default.stderr
+    assert (tmp_path / "default" / "DeliverySlaNormsMonitor.sol").read_text() == text
     plain = subprocess.run([sys.executable, "-m", "cadl.cli", "codegen", str(EXAMPLE), "-t", "solidity",
-                            "-o", str(tmp_path / "plain")], capture_output=True, text=True)
-    assert "CadlNormsMonitorFactory" not in (tmp_path / "plain" / "DeliverySlaNormsMonitor.sol").read_text()
+                            "--per-instance", "-o", str(tmp_path / "plain")], capture_output=True, text=True)
+    assert plain.returncode == 0, plain.stderr
+    text = (tmp_path / "plain" / "DeliverySlaNormsMonitor.sol").read_text()
+    assert "CadlNormsMonitorFactory" not in text and "--per-instance" in text
 
 
 # === Regimes (A.7.1) ===============================================================

@@ -6,6 +6,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `cadl codegen -t solidity` generates the shared form of the norms
+  monitor by default (data contracts, an implementation and
+  `CadlNormsMonitorFactory`, one clone per contract instance), with or
+  without regimes and versions. `--per-instance` generates the form of
+  0.3.54 (one monitor per instance, created with a constructor that
+  writes the model to its storage); `--shared-model` is kept and changes
+  nothing. In the Python API `generate` and `norms_monitors` take
+  `shared=True` by default.
+
 ### Added
 
 - Norms extension (Appendix F): a period for the suspension by a power,
