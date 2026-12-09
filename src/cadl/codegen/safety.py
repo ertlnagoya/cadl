@@ -50,6 +50,11 @@ _NAME_FIELDS = {
 # least one target language.
 _FORBIDDEN = ('"', "'", "\\", "`", "*/")
 
+# Free text that the emitters write only into a double-quoted string literal
+# or a docstring (actor_gen.py), where an apostrophe ends nothing: the role
+# of an actor ("the publisher's operator").
+_APOSTROPHE_FIELDS = {("ActorDef", "role")}
+
 # Blocks that the emitters covered here never read: the Unity C# emitter
 # alone reads the first two, and `sos.model:` (Appendix H) goes only to
 # `cadl model-export` and `cadl model-check`, which parse its expressions
@@ -88,6 +93,9 @@ def _walk(value: Any, path: str, problems: List[str]) -> None:
                 continue
             item = getattr(value, f.name)
             child = f"{path}.{f.name}"
+            if isinstance(item, str) and (cls, f.name) in _APOSTROPHE_FIELDS:
+                _check_text(item, child, problems, allowed="'")
+                continue
             if isinstance(item, str) and (cls, f.name) in _NAME_FIELDS:
                 if cls == "SoSDefinition":
                     continue
@@ -107,11 +115,11 @@ def _walk(value: Any, path: str, problems: List[str]) -> None:
             _walk(item, f"{path}[{i}]", problems)
 
 
-def _check_text(text: str, path: str, problems: List[str]) -> None:
+def _check_text(text: str, path: str, problems: List[str], allowed: str = "") -> None:
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch in "  " for ch in text):
         problems.append(f"{path} {text!r}: contains a control character")
         return
     for token in _FORBIDDEN:
-        if token in text:
+        if token in text and token not in allowed:
             problems.append(f"{path} {text!r}: contains {token!r}")
             return
