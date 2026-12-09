@@ -646,6 +646,13 @@ def main(argv: list[str] | None = None) -> int:
                           help="Patterns that the elimination of quantities compared with each "
                                "other may keep at one step (F.12; default: 50000, at most "
                                "1000000); a larger group is refused with the limit it hit")
+    nchk_cmd.add_argument("--norms", action="append", default=[], metavar="ID,...",
+                          help="Check only these norms of the contract, with the norms and "
+                               "counts-as rules they depend on (reparations, powers over them, "
+                               "lifecycle moves, the institutional events they read); the "
+                               "answers about them are those of the whole contract, and "
+                               "conflicts with the norms left out are not checked. Not with "
+                               "--version; may be repeated")
     nchk_cmd.add_argument("--timeout", type=float, default=600, metavar="SECONDS",
                           help="Time for all runs of the model checker together; exit status 2 "
                                "when it is exceeded (default: 600)")
@@ -1135,6 +1142,19 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
         for key, pos, text, reason in m["left_out"]:
             print(f"  [WARNING]: {key} item {pos} of contract '{m['contract']}' is not "
                   f"monitored by {m['file']} ({reason}): {text}", file=sys.stderr)
+    if target == "agent-cedar":
+        from .codegen.agent_policy.cedar_gen import uncovered_norms
+        try:
+            uncovered = uncovered_norms(sos)
+        except Exception:
+            uncovered = []          # generate() reports the error
+        for text in uncovered:
+            print(f"  [WARNING]: {text}", file=sys.stderr)
+        if uncovered:
+            print(f"  [WARNING]: {len(uncovered)} norm(s) are not covered by the Cedar "
+                  f"policies; decide the messages they match with -t agent-rego or cadl "
+                  f"agents-decide, which read the in-force flags from the runtime",
+                  file=sys.stderr)
     try:
         generate(sos, output_dir, target=target, versions=versions, split=args.split_norms,
                  creation_gas_limit=gas_limit, shared=args.shared_model)
@@ -1157,7 +1177,8 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
     for m in listed:
         if m["text"] is None:
             continue
-        c = next(c for c in sos.contracts if c.id == m["contract"])
+        # a contract that a later version adds (K.11) is in that version only
+        c = next(c for v in [sos, *versions] for c in v.contracts if c.id == m["contract"])
         if "part" in m:
             print(f"  Norms monitor: {m['file']} (contract {m['contract']}, part {m['part']} of "
                   f"{m['parts']}: {', '.join(m['norms'])})")
@@ -1643,7 +1664,7 @@ def _norms_check_run(args: argparse.Namespace) -> int:
                             domains=args.domain,
                             instances=args.instance or args.instances,
                             versions=args.versions, starts=args.starts,
-                            max_states=args.max_states)
+                            max_states=args.max_states, norms=args.norms)
     except NormsEvalError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 2

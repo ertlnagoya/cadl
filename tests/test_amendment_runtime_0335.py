@@ -395,6 +395,20 @@ def _model(path: Path) -> dict:
     return json.loads(json.dumps(build_model(parse_file(path))))
 
 
+def test_monitor_with_regimes_before_the_contract_is_in_force(tmp_path):
+    """Versions with regime bindings: an instance whose first observation is
+    in a regime that does not have the contract in force has no time to
+    check yet (next_deadline and next_check raised MonitorError before
+    cadl 0.3.55)."""
+    first = _with_regimes(tmp_path, V1, "r1.cadl", _bindings("B"))
+    p2 = _version(tmp_path, "r2.cadl", "2", "1", "{ period: 2 }", "", extra=_bindings("B"))
+    mod = _module(tmp_path, first, "mon_out_of_force")
+    m = mod.NormsMonitor(run_versions=[_model(p2)], period=3600)
+    assert m.observe({"t": 0, "bindings": {"i": 1}, "regime": "B"}) == []
+    assert not m.in_force
+    assert m.next_deadline() is None and m.next_check() is None
+
+
 @pytest.mark.parametrize("seed", range(300))
 def test_monitor_with_regimes_equals_norms_eval(tmp_path, seed):
     """The generated monitor (Python target) against `cadl norms-eval` on
