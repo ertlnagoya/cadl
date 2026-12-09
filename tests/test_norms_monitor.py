@@ -40,6 +40,7 @@ V2 = EXAMPLES / "norms_amendment_v2.cadl"
 RICH = Path(__file__).parent / "data" / "norms_monitor_rich.cadl"
 QUANT = Path(__file__).parent / "data" / "norms_monitor_quant.cadl"
 QUANT_V2 = Path(__file__).parent / "data" / "norms_monitor_quant_v2.cadl"
+SUSPEND_FOR = Path(__file__).parent / "data" / "norms_monitor_suspend_for.cadl"
 
 # Runs in a process started with -I -S: no site-packages, no PYTHONPATH, no
 # current directory, so cadl (and lark, yaml, z3) cannot be imported.
@@ -548,6 +549,22 @@ _QUANT = {
 }
 
 
+# Suspensions with a period (docs/design/suspend-period.md).
+_SUSPEND_FOR = {
+    "bindings": {},
+    "messages": [
+        ("D", "R", "audit", None), ("D", "R", "hush", None), ("D", "R", "hold", None),
+        ("D", "R", "hold", None), ("D", "R", "freeze", None), ("D", "R", "stop", None),
+        ("D", "R", "go", None), ("D", "R", "go2", None), ("D", "R", "bounce", None),
+        ("D", "R", "drop", None), ("R", "D", "review", None), ("R", "D", "noise", None),
+        ("R", "D", "report", None), ("R", "D", "rest", None), ("R", "D", "bye", None),
+        ("R", "D", "sorry", None),
+    ],
+    "values": {"x": [1, 2, 2, 0]},
+    "states": ["Open", "Open", "Closed"],
+}
+
+
 def _random_trace(rng: random.Random, vocab: dict, amend: str | None = None) -> list:
     """One trace: random messages in random order, time steps around the
     deadlines, values that appear late or become null, state changes, and
@@ -627,6 +644,7 @@ RANDOM_SETS = [
     ("rich", RICH, _RICH, None, 700, 20261113),
     ("quantifiers", QUANT, _QUANT, None, 300, 20261115),
     ("quantifiers_amended", QUANT, _QUANT, QUANT_V2, 200, 20261116),
+    ("suspend_for", SUSPEND_FOR, _SUSPEND_FOR, None, 400, 20261207),
 ]
 
 
@@ -651,7 +669,7 @@ def test_random_traces(name, cadl_file, vocab, new, count, seed, tmp_path, monke
     got = _batch(tmp_path, cases)
 
     seen = {"verdicts": set(), "states": set(), "errors": 0, "prefix": 0, "ended_early": 0,
-            "amended": 0, "unauthorised": 0, "undecided_at_end": 0}
+            "amended": 0, "unauthorised": 0, "undecided_at_end": 0, "period_ended": 0}
     for case, g in zip(cases, got):
         lines = case["lines"]
         expected = _norms_eval(sos, lines, versions=versions)
@@ -668,11 +686,15 @@ def test_random_traces(name, cadl_file, vocab, new, count, seed, tmp_path, monke
             mine = [c for c in changes if c["kind"] == "norm" and c["id"] == norm["id"]]
             # one change per observation: the state it left the norm in
             # (a norm can be activated and judged at one observation)
-            history = [(h["t"], h["state"]) for h in norm["history"]]
+            # (the end of the period of a suspension is dated at the end of
+            # the period, before the observation that finds it)
+            history = [(h["t"], h["state"], h["reason"].startswith("the period of the suspension"))
+                       for h in norm["history"]]
             rest = iter(history)
             for c in mine:
                 if c["state"] != c["previous_state"] and not r["amendments"]:
-                    assert (c["t"], c["state"]) in rest, lines
+                    assert any(s == c["state"] and (t == c["t"] or (timed and t <= c["t"]))
+                               for t, s, timed in rest), lines
             assert bool(mine) == bool(history) or r["amendments"], lines
             if mine:
                 assert (mine[-1]["state"], mine[-1]["verdict"]) == (norm["state"], norm["verdict"])
@@ -698,6 +720,8 @@ def test_random_traces(name, cadl_file, vocab, new, count, seed, tmp_path, monke
         seen["unauthorised"] += bool(r["unauthorised"])
         seen["undecided_at_end"] += any(
             n["state"] == "active" and r["instance"]["ended"] for n in r["norms"])
+        seen["period_ended"] += any(h["reason"].startswith("the period of the suspension")
+                                    for n in r["norms"] for h in n["history"])
 
     # the random traces reach what they are meant to exercise
     assert {"pending", "fulfilled", "violated", "excused", "holds", "failed"} <= seen["verdicts"]
@@ -708,6 +732,8 @@ def test_random_traces(name, cadl_file, vocab, new, count, seed, tmp_path, monke
     if name == "rich":
         assert "suspended" in seen["states"] and seen["undecided_at_end"]
         assert seen["unauthorised"]
+    if name == "suspend_for":
+        assert "suspended" in seen["states"] and seen["period_ended"] >= count // 20
 
 
 # === The API =======================================================================

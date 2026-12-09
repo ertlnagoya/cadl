@@ -38,8 +38,8 @@ from cadl.type_checker import type_check
 
 from tests import norms_targets_support as S
 from tests.test_norms_monitor import (
-    _NO_CADL, _RICH, _ROBOT, EXAMPLE, RICH, _isolated, _memoize_parser, _random_trace,
-    _write_package,
+    _NO_CADL, _RICH, _ROBOT, _SUSPEND_FOR, EXAMPLE, RICH, SUSPEND_FOR, _isolated,
+    _memoize_parser, _random_trace, _write_package,
 )
 from tests.test_regime_bindings import BASE, GOOD
 
@@ -390,7 +390,9 @@ def _marks(result: dict) -> dict:
 
 
 ORACLE_SETS = [("robot", EXAMPLE, "DELIVERY_SLA", _ROBOT, 300, 20261116),
-               ("rich", RICH, "C", _RICH, 500, 20261117)]
+               ("rich", RICH, "C", _RICH, 500, 20261117),
+               # suspensions with a period: the period runs on the clock too
+               ("suspend_for", SUSPEND_FOR, "C", _SUSPEND_FOR, 400, 20261207)]
 
 
 @pytest.mark.parametrize("name,path,contract,vocab,count,seed", ORACLE_SETS,
@@ -500,7 +502,8 @@ def _strip(result: dict) -> dict:
 
 
 MONITOR_SETS = [("robot", EXAMPLE, "DELIVERY_SLA", _ROBOT, 150, 20261118),
-                ("rich", RICH, "C", _RICH, 250, 20261119)]
+                ("rich", RICH, "C", _RICH, 250, 20261119),
+                ("suspend_for", SUSPEND_FOR, "C", _SUSPEND_FOR, 150, 20261208)]
 
 
 @pytest.mark.parametrize("name,path,contract,vocab,count,seed", MONITOR_SETS,
@@ -763,15 +766,17 @@ def test_norms_monitors_of_opa_and_solidity(target):
     """From cadl 0.3.36 the monitors of the Rego and Solidity targets read the
     current regime (they were refused in 0.3.33 to 0.3.35)."""
     sos = parse(_with_regimes(EXAMPLE, "DELIVERY_SLA"))
-    [m] = norms_monitors(sos, target)
+    # the per-instance form of Solidity (the shared form: test_norms_monitor_shared)
+    kw = {"shared": False} if target == "solidity" else {}
+    [m] = norms_monitors(sos, target, **kw)
     assert m["text"] is not None and m["reasons"] == []
     assert ("norms-monitor-regimes" in m["text"])
     # a contract that every regime has in force: the monitor of the file
     # without the block (no norm reads a parameter)
     other = _with_regimes(EXAMPLE, "DELIVERY_SLA").replace(
         "suspended: [DELIVERY_SLA]", "suspended: []")
-    [m] = norms_monitors(parse(other), target)
-    [plain] = norms_monitors(parse_file(EXAMPLE), target)
+    [m] = norms_monitors(parse(other), target, **kw)
+    [plain] = norms_monitors(parse_file(EXAMPLE), target, **kw)
     assert m["text"] == plain["text"] is not None
 
 

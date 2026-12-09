@@ -6,7 +6,38 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `cadl codegen -t solidity` generates the shared form of the norms
+  monitor by default (data contracts, an implementation and
+  `CadlNormsMonitorFactory`, one clone per contract instance), with or
+  without regimes and versions. `--per-instance` generates the form of
+  0.3.54 (one monitor per instance, created with a constructor that
+  writes the model to its storage); `--shared-model` is kept and changes
+  nothing. In the Python API `generate` and `norms_monitors` take
+  `shared=True` by default.
+
 ### Added
+
+- Norms extension (Appendix F): a period for the suspension by a power,
+  `effects: {suspend: [review], for: 72h}` (design:
+  `docs/design/suspend-period.md`). The suspended norm becomes active
+  again when the period ends, as of that time, and its deadline goes on
+  with the time it had left; a power can still resume or discharge it
+  earlier. The period runs on the clock of the contract (it stops while
+  the contract is not in force, F.5), and an amendment that carries the
+  instance over keeps it. Supported by `cadl check`, `cadl norms-eval`
+  (also with regimes and versions), `cadl agents-run` and the norms
+  monitors of the Python, OPA and Solidity targets, whose
+  `next_deadline` / `next_check` include the deadline after the period.
+  `cadl norms-check` translates it: each norm that a power suspends for a
+  period gets a counter of the steps left, the step divides the periods
+  as it divides the deadlines, and the default horizon makes room for
+  them; the model is compared with `cadl norms-eval` on random paths,
+  also through amendments.
+  The shared model of the Solidity target (`--shared-model`) refuses a
+  contract with a period, with the reason; the per-instance monitor has
+  it. Without `for:` nothing changes.
 
 - `cadl codegen -t solidity --shared-model`: the norms monitor of a
   contract without versions is generated as a shared model
@@ -125,6 +156,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `cadl check`: a key of `effects:` other than `activate`, `suspend`,
+  `resume`, `discharge` and `for` is an error (N-5); it was ignored in
+  silence. Note that cadl 0.3.54 and earlier ignore `for:` in the same
+  way, and read a suspension with a period as one without.
+
 - Solidity norms monitor: `settle` and `onViolation` moved from the
   monitor contract into the library `CadlNormsActs`. The runtime code of
   the monitor with versions and regimes is now about 22.6 KB at most
@@ -140,6 +176,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   elimination of F.12 kept the patterns of the other quantities until all
   of them were added, and refused a sum of three quantities next to a few
   conditions at the default limit. The vectors found are the same.
+- `cadl norms-check`: the generated PRISM model was not the same from one
+  run to the next. The arguments of AND and OR were sorted by `id()`, so
+  the case splits followed memory addresses; the same pair of versions
+  gave between 3.0 MB and 11.2 MB of PRISM text. They are now sorted by
+  the order in which the nodes were created, and the model is the same on
+  every run. The size of a node is also kept between calls instead of
+  recomputed for every split, which makes building the model about a
+  third faster.
 
 ## [0.3.54] — 2026-12-04
 

@@ -142,12 +142,17 @@ class NormsCheckTimeout(NormsCheckError):
 
 class _IR:
     """Folding constructors of interned expressions: equal expressions are
-    the same object, so that the memo tables below key on identity."""
+    the same object, so that the memo tables below key on identity. Every
+    node keeps a serial number, its order of creation, by which the
+    arguments of AND and OR are sorted: ordering by id() would make the
+    case splits, and so the model, depend on memory addresses."""
 
     def __init__(self, ranges: dict, bools: set) -> None:
         self.ranges = ranges          # int variable -> (lo, hi)
         self.bools = bools            # boolean variables
         self._table: dict = {}
+        self._serial: dict = {}       # id(node) -> order of creation
+        self._size_memo: dict = {}
         self._subst_memo: dict = {}
         self._split_memo: dict = {}
         self.TRUE = self.C(True)
@@ -157,6 +162,7 @@ class _IR:
         got = self._table.get(key)
         if got is None:
             self._table[key] = got = node
+            self._serial[id(node)] = len(self._serial)
         return got
 
     def C(self, v: Any) -> tuple:
@@ -207,7 +213,7 @@ class _IR:
             if i[0] == "not" and (id(i[1]) in ids or (
                     i[1][0] == kind and all(id(z) in ids for z in i[1][1:]))):
                 return self.C(not unit)
-        out.sort(key=id)
+        out.sort(key=lambda i: self._serial[id(i)])
         return self.node(kind, *out)
 
     def AND(self, *xs: tuple) -> tuple:
@@ -316,16 +322,15 @@ class _IR:
         memo[id(e)] = r
         return r
 
-    def size(self, e: tuple, memo: dict | None = None) -> int:
+    def size(self, e: tuple) -> int:
         """The number of nodes of e written as a tree."""
-        if memo is None:
-            memo = {}
+        memo = self._size_memo
         got = memo.get(id(e))
         if got is None:
             if e[0] in ("c", "v"):
                 got = 1
             else:
-                got = 1 + sum(self.size(x, memo) for x in e[1:] if isinstance(x, tuple))
+                got = 1 + sum(self.size(x) for x in e[1:] if isinstance(x, tuple))
             memo[id(e)] = got
         return got
 
@@ -540,6 +545,8 @@ class NormInfo:
     slot: int = -1                     # its variables, the same in every version
     on_amendment: str = "carry_over"
     transform_to: str | None = None
+    suspend_for_ms: int | None = None  # a power: the period of its suspensions (effects.for)
+    suspend_for: int | None = None     # ... in steps
 
     @property
     def judged(self) -> bool:
@@ -1662,6 +1669,7 @@ class Translator:
                          (list(d.effects.suspend), (ACTIVE,), SUSPENDED),
                          (list(d.effects.resume), (SUSPENDED,), ACTIVE),
                          (list(d.effects.discharge), (ACTIVE, SUSPENDED), DISCHARGED)]
+            n.suspend_for_ms = getattr(d.effects, "suspend_for_ms", None)
         n.starts = d.trigger is None and d.id not in self.targets
         try:
             if d.trigger:
@@ -2388,6 +2396,8 @@ class Environment:
                     out.append(n.deadline_ms)
                 if n.content is not None and n.content.kind == "temporal":
                     out.append(n.content.window_ms)
+                if n.suspend_for_ms is not None:
+                    out.append(n.suspend_for_ms)
             for item in tr.items:
                 if item["status"] == "model" and item["term"].kind == "temporal":
                     out.append(item["term"].window_ms)
@@ -2416,6 +2426,8 @@ class Environment:
                     n.deadline = n.deadline_ms // step_ms
                 if n.content is not None and n.content.kind == "temporal":
                     n.content.window = n.content.window_ms // step_ms
+                if n.suspend_for_ms is not None:
+                    n.suspend_for = n.suspend_for_ms // step_ms
             for item in tr.items:
                 if item["status"] == "model" and item["term"].kind == "temporal":
                     item["term"].window = item["term"].window_ms // step_ms
@@ -2424,6 +2436,8 @@ class Environment:
                 if n.judged:
                     d += (n.deadline or 0) + (n.content.window if n.content.kind == "temporal"
                                               else 0) + 2
+                # a suspension with a period: the norm may wait that long
+                d += n.suspend_for or 0
             defaults.append(d)
         default = max(defaults)
         self.horizon = default if horizon is None else horizon
@@ -4526,6 +4540,11 @@ class NormsModel:
                 judged = n0.judged
                 init = INACTIVE if self.slot_defs[nid][0] is not None else ABSENT
                 self._add(f"st_{n0.stem}", 0, ABSENT, init, f"state of {n0.uid}")
+                cap = self._period_cap(vts, nid)
+                if cap:
+                    self._add(f"sp_{n0.stem}", 0, cap, 0,
+                              f"steps left of the period of the suspension of {n0.uid} "
+                              f"(0: none)")
                 if judged:
                     self._add(f"jn_{n0.stem}", None, None, False,
                               f"{n0.uid} was activated at the last observation")
@@ -4556,8 +4575,21 @@ class NormsModel:
                                 for vts in self.vt for t in vts for it in t.items)
         self._finish_init()
 
+    @staticmethod
+    def _period_cap(trs: list, nid: str) -> int:
+        """The longest period, in steps, of a translated power of `trs`
+        that suspends the norm `nid` (effects.for); 0 when none does."""
+        return max([p.suspend_for for t in trs for p in t.model_norms()
+                    if p.kind == "power" and p.suspend_for
+                    and any(tgt == SUSPENDED and nid in names
+                            for names, _src, tgt in p.effects)], default=0)
+
     def _add_norm(self, tr: Translator, n: NormInfo) -> None:
         self._add(f"st_{n.stem}", 0, 7, INACTIVE, f"state of {n.uid}")
+        cap = self._period_cap([tr], n.id)
+        if cap:
+            self._add(f"sp_{n.stem}", 0, cap, 0,
+                      f"steps left of the period of the suspension of {n.uid} (0: none)")
         if n.judged:
             self._add(f"jn_{n.stem}", None, None, False,
                       f"{n.uid} was activated at the last observation")
@@ -4742,6 +4774,16 @@ class NormsModel:
                 e = ir.V(f"el_{n.stem}")
                 el[n.id] = ir.ITE(ir.AND(ir.EQ(S[n.id], ACTIVE), ir.LE(e, cap)),
                                   ir.ADD(e, 1), e)
+        # the periods of suspensions (effects.for) that end at this
+        # observation: the norm is active again as of this time, before
+        # anything else (F.5, item 7); its active time above did not grow
+        sp: dict = {}
+        for n in slot_norms:
+            if self.has(f"sp_{n.stem}"):
+                v = ir.V(f"sp_{n.stem}")
+                waiting = ir.EQ(S[n.id], SUSPENDED)
+                sp[n.id] = ir.ITE(ir.AND(waiting, ir.NOT(ir.EQ(v, 0))), ir.ADD(v, -1), v)
+                S[n.id] = ir.ITE(ir.AND(waiting, ir.EQ(v, 1)), ir.C(ACTIVE), S[n.id])
         # pending candidates of temporal contents: one more observation
         slots, ht, sf = {}, {}, {}
         for n in pre_norms:
@@ -4849,7 +4891,11 @@ class NormsModel:
                 for names, src, tgt in p.effects:
                     for name in names:
                         if name in S:
-                            S[name] = ir.ITE(ir.AND(cond, ir.IN(S[name], src)), ir.C(tgt), S[name])
+                            applies = ir.AND(cond, ir.IN(S[name], src))
+                            if tgt == SUSPENDED and name in sp:
+                                # the period of this suspension, 0: none
+                                sp[name] = ir.ITE(applies, ir.C(p.suspend_for or 0), sp[name])
+                            S[name] = ir.ITE(applies, ir.C(tgt), S[name])
         # step 3: triggers
         for n in norms:
             if n.trigger is not None:
@@ -4945,6 +4991,8 @@ class NormsModel:
                     out[f"sl_{n.stem}_{a}"] = ir.ITE(final, ir.C(0), x)
                 out[f"ht_{n.stem}"] = ir.AND(ir.NOT(final), ht[n.id])
                 out[f"sf_{n.stem}"] = ir.AND(ir.NOT(final), sf[n.id])
+            if n.id in sp:
+                out[f"sp_{n.stem}"] = ir.ITE(ir.EQ(s, SUSPENDED), sp[n.id], ir.C(0))
             if n.id in ex:
                 out[f"ex_{n.stem}"] = ex[n.id]
             if n.id in rp:
