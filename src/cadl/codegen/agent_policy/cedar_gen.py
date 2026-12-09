@@ -32,6 +32,24 @@ def generate_agent_cedar(sos: SoSDefinition, output_dir: Path) -> None:
         json.dumps(table, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def uncovered_norms(sos: SoSDefinition) -> list[str]:
+    """Warnings for the norms that the Cedar policies do not cover: those
+    that are not static (a trigger, until:, a deadline, a power or a
+    reparation sets their in-force flag at run time, G.10). Empty when
+    every norm that takes part in the boundary decision is static."""
+    policy = build_policy(sos, regimes=True)
+    out = []
+    for c in policy["contracts"]:
+        kinds = {n["id"]: n["kind"] for n in c["norms"]}
+        for nid in c["non_static"]:
+            effect = ("agent_policy.cedar does not enforce it"
+                      if kinds[nid] == "prohibition"
+                      else "it allows nothing in agent_policy.cedar")
+            out.append(f"{c['id']}.{nid}: the {kinds[nid]} is not static (its in-force "
+                       f"flag is state of the runtime, G.10), so {effect}")
+    return out
+
+
 # --- Cedar expressions ----------------------------------------------------------
 
 def _actor(text: str) -> str:
