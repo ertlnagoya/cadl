@@ -317,6 +317,8 @@ class TypeChecker:
         self._check_protocols(sos)
         self._check_transitions(sos)
         self._check_regime_bindings(sos)
+        if self.norms_declared:
+            self._check_duties_triggered_by_the_end(sos)
         self._check_algorithms(sos)
         self._check_metrics(sos)
         self._check_codegen(sos)
@@ -2447,6 +2449,32 @@ class TypeChecker:
                 "processor; it is kept as written and passed on by `cadl sim-ir`",
                 sos.loc,
             )
+
+    def _check_duties_triggered_by_the_end(self, sos: SoSDefinition) -> None:
+        """Warn about an obligation with a deadline whose trigger is the event
+        of a lifecycle transition to a terminal state: the instance ends at
+        the observation that activates the obligation, which is discharged
+        there and never judged (cadl 0.3.55; before, only a run showed it)."""
+        def norm(text):
+            return " ".join((text or "").split())
+
+        for c in sos.contracts:
+            lc = c.lifecycle
+            if lc is None or not lc.terminal:
+                continue
+            ending = {norm(t.on): t.to_state for t in lc.transitions
+                      if t.to_state in lc.terminal and t.on}
+            for n in c.norms:
+                if n.kind != "obligation" or not n.deadline_ms or not n.trigger:
+                    continue
+                if norm(n.trigger) in ending:
+                    self.result.add_warning(
+                        f"The obligation '{n.id}' of contract '{c.id}' is triggered by "
+                        f"'{norm(n.trigger)}', which also moves the instance to the terminal "
+                        f"state {ending[norm(n.trigger)]}: the instance ends at the "
+                        f"observation that activates the obligation, which is discharged "
+                        f"there and never judged", n.loc,
+                    )
 
 
 def type_check(sos: SoSDefinition) -> TypeCheckResult:

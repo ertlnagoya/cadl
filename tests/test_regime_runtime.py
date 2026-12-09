@@ -589,6 +589,31 @@ def test_monitor_api(tmp_path):
         del sys.modules["rmon"]
 
 
+def test_monitor_api_before_the_contract_is_in_force(tmp_path):
+    """An instance whose observations so far are all in a regime that does
+    not have the contract in force: next_deadline and next_check are None
+    (they raised MonitorError "no observation" before cadl 0.3.55)."""
+    import importlib.util
+    sos = parse(_with_regimes(EXAMPLE, "DELIVERY_SLA"))
+    path = tmp_path / "rmon_out.py"
+    path.write_text(generate_norms_monitor_module(sos), encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("rmon_out", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["rmon_out"] = mod
+    try:
+        spec.loader.exec_module(mod)
+        m = mod.NormsMonitor("DELIVERY_SLA")
+        assert m.observe(dict(START, regime="STORM")) == []
+        assert not m.in_force
+        assert m.next_deadline() is None and m.next_check() is None
+        assert m.observe({"t": 5}) == []
+        assert m.next_deadline() is None and m.next_check() is None
+        m.observe({"t": 10, "regime": "NORMAL", "messages": [ASSIGN], "state": "Assigned"})
+        assert m.in_force and m.next_deadline() == 15.0
+    finally:
+        del sys.modules["rmon_out"]
+
+
 def test_monitor_of_a_file_without_regimes_is_unchanged():
     from cadl.codegen.norms_monitor_gen import runtime_source
     source = generate_norms_monitor_module(parse_file(EXAMPLE))
