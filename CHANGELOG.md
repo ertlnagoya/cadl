@@ -6,6 +6,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.55] — 2026-12-09
+
 ### Changed
 
 - `cadl codegen -t solidity` generates the shared form of the norms
@@ -16,6 +18,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   writes the model to its storage); `--shared-model` is kept and changes
   nothing. In the Python API `generate` and `norms_monitors` take
   `shared=True` by default.
+
+- `cadl check`: a key of `effects:` other than `activate`, `suspend`,
+  `resume`, `discharge` and `for` is an error (N-5); it was ignored in
+  silence. Note that cadl 0.3.54 and earlier ignore `for:` in the same
+  way, and read a suspension with a period as one without.
+
+- Solidity norms monitor: `settle` and `onViolation` moved from the
+  monitor contract into the library `CadlNormsActs`. The runtime code of
+  the monitor with versions and regimes is now about 22.6 KB at most
+  (23.9 KB before), 2.0 KB below EIP-170 (0.7 KB before); the estimates
+  of the runtime code are 16 150 bytes for the monitor (17 250 before)
+  and 15 700 for `CadlNormsActs` (12 200 before).
 
 ### Added
 
@@ -153,20 +167,6 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   lifecycle state, the failed assumption and the record of every norm
   and item. A replay of the same calls gives the same chain, so the first
   call whose state differs from a claimed one can be found.
-
-### Changed
-
-- `cadl check`: a key of `effects:` other than `activate`, `suspend`,
-  `resume`, `discharge` and `for` is an error (N-5); it was ignored in
-  silence. Note that cadl 0.3.54 and earlier ignore `for:` in the same
-  way, and read a suspension with a period as one without.
-
-- Solidity norms monitor: `settle` and `onViolation` moved from the
-  monitor contract into the library `CadlNormsActs`. The runtime code of
-  the monitor with versions and regimes is now about 22.6 KB at most
-  (23.9 KB before), 2.0 KB below EIP-170 (0.7 KB before); the estimates
-  of the runtime code are 16 150 bytes for the monitor (17 250 before)
-  and 15 700 for `CadlNormsActs` (12 200 before).
 
 ### Fixed
 
