@@ -133,14 +133,18 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
     versions = list(versions or [])
     if target == "opa":
         from .opa.norms_monitor_rego import generate_norms_monitor_rego as gen
+        from .opa.norms_monitor_rego import (
+            generate_norms_monitor_rego, generate_norms_monitor_rego_versions,
+        )
         from .opa.norms_monitor_rego import monitor_filename, rego_ir as ir_of
         if versions:
-            from .opa.norms_monitor_rego import generate_norms_monitor_rego_versions
 
             def gen(sos, contract):
                 return generate_norms_monitor_rego_versions(sos, contract, versions)
     else:
-        from .solidity.norms_monitor_sol import generate_norms_monitor_sol
+        from .solidity.norms_monitor_sol import (
+            generate_norms_monitor_sol, generate_norms_monitor_sol_versions,
+        )
         from .solidity.norms_monitor_sol import monitor_name, solidity_ir as ir_of
 
         def gen(sos, contract):
@@ -149,7 +153,6 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
                 return generate_shared(sos, contract)
             return generate_norms_monitor_sol(sos, contract, None, creation_gas_limit)
         if versions:
-            from .solidity.norms_monitor_sol import generate_norms_monitor_sol_versions
 
             def gen(sos, contract):
                 if shared and _shareable(sos, contract, versions):
@@ -186,6 +189,30 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
                 if parts:
                     out += parts
                     continue
+            entry["reasons"] = e.reasons
+        out.append(entry)
+    for contract_id, own in _added_contracts(sos, versions):
+        # a contract that a later version adds (K.11): its instances start
+        # under that version or a later one, so its monitor follows the
+        # versions from the one that adds it
+        contract = next(c for c in own[0].contracts if c.id == contract_id)
+        entry = {"contract": contract_id, "file": monitor_filename(contract_id),
+                 "text": None, "reasons": [], "left_out": []}
+        try:
+            ir = ir_of(own[0], contract)
+            entry["left_out"] = unsupported_items(ir)
+            if len(own) == 1:
+                plain = (generate_norms_monitor_rego if target == "opa"
+                         else generate_norms_monitor_sol)
+                entry["text"] = (plain(own[0], contract) if target == "opa"
+                                 else plain(own[0], contract, None, creation_gas_limit))
+            else:
+                versioned = (generate_norms_monitor_rego_versions if target == "opa"
+                             else generate_norms_monitor_sol_versions)
+                entry["text"] = (versioned(own[0], contract, own[1:]) if target == "opa"
+                                 else versioned(own[0], contract, own[1:], None,
+                                                creation_gas_limit))
+        except NormsTargetUnsupported as e:
             entry["reasons"] = e.reasons
         out.append(entry)
     return out
@@ -259,6 +286,32 @@ def _solidity_parts(sos: SoSDefinition, contract, versions: list, split: str,
         except NormsTargetUnsupported as e:
             entry["reasons"] = e.reasons
         out.append(entry)
+    return out
+
+
+def _added_contracts(sos: SoSDefinition, versions: list) -> list:
+    """(contract id, the versions from the one that adds it to the last) for
+    each contract with norms that `sos` does not have and a later version of
+    the run adds (Appendix K, K.11), in the order of the sequence. A
+    contract that a version adds and a later one removes again is left out
+    (the monitors follow a contract to the last version of the run)."""
+    if not versions:
+        return []
+    from ..norms_eval import NormsEvalError, VersionChain, version_info
+    try:
+        order = [i.sos for i in VersionChain([version_info(s) for s in [sos, *versions]]).infos]
+    except NormsEvalError:
+        return []           # the monitors of `sos` report the error
+    have = {c.id for c in sos.contracts}
+    out, seen = [], set()
+    for k, vs in enumerate(order):
+        for c in vs.contracts:
+            if c.id in have or c.id in seen or not c.norms:
+                continue
+            seen.add(c.id)
+            own = order[k:]
+            if all(any(x.id == c.id for x in v.contracts) for v in own):
+                out.append((c.id, own))
     return out
 
 
