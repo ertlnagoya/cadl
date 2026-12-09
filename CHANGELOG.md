@@ -6,6 +6,47 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `cadl norms-check --norms ID,...` checks a part of the norms of a
+  contract, with the norms and counts-as rules on which they depend
+  (the norms that move the lifecycle on a violation, the reparations,
+  the powers whose effects name them, the rules whose events they
+  read). The report lists the norms kept and left out. A contract of
+  the IW3IP studies with 7 norms timed out in PRISM after 585 s; its
+  two parts take 4 s and 5 s. The messages about the limits of choices
+  and time suggest it. Not with `--version`.
+- `cadl codegen -t solidity` / `-t opa` with `--version FILE` write the
+  norms monitor of a contract that a later version adds.
+- `cadl check` warns about an obligation with a deadline whose trigger
+  is the event of a transition to a terminal state: the instance ends
+  at the observation that activates it, so it is never judged.
+- `cadl codegen -t agent-cedar` warns about each norm that the Cedar
+  policies do not cover (a trigger, an `until:`, a non-static content).
+
+### Fixed
+
+- Solidity target: the per-contract skeletons referred to undeclared
+  `actors_<x>.<attr>`, `state.<x>` and functions, and did not compile.
+  The values are now `stateUint["..."]` and `stateBool["..."]`, keyed
+  by the source text. The orchestrator is named `<SoS>Orchestrator`
+  when the SoS has the name of a contract (it declared the contract
+  twice). Every example now compiles with solc.
+- Solidity norms monitor: the size estimate assumed 1 optimizer run,
+  and solc's default of 200 runs gives up to 7 % larger code, so a
+  monitor accepted by `cadl codegen` could exceed EIP-3860. The
+  estimate now holds for solc 0.8.24 to 0.8.37 with 1 to 200 runs, and
+  the refusal says so and suggests splitting the contract or the
+  python target.
+- Python norms monitor: `next_check()` and `next_deadline()` raised on
+  an instance of a contract that the current regime does not have in
+  force; they return `None`.
+- `norms-check`: a PRISM run out of memory is reported as such, with
+  `CADL_PRISM_JAVAMAXMEM`.
+- Code generation rejected an apostrophe in the `role:` of an actor
+  ("Director's office"); it is now accepted there and written as a
+  JSON string.
+
 ## [0.3.55] — 2026-12-09
 
 ### Changed
@@ -33,21 +74,6 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- `cadl norms-check --norms ID,...` checks a part of the norms of a
-  contract, with the norms and counts-as rules on which they depend
-  (the norms that move the lifecycle on a violation, the reparations,
-  the powers whose effects name them, the rules whose events they
-  read). The report lists the norms kept and left out. A contract of
-  the IW3IP studies with 7 norms timed out in PRISM after 585 s; its
-  two parts take 4 s and 5 s. The messages about the limits of choices
-  and time suggest it. Not with `--version`.
-- `cadl codegen -t solidity` / `-t opa` with `--version FILE` write the
-  norms monitor of a contract that a later version adds.
-- `cadl check` warns about an obligation with a deadline whose trigger
-  is the event of a transition to a terminal state: the instance ends
-  at the observation that activates it, so it is never judged.
-- `cadl codegen -t agent-cedar` warns about each norm that the Cedar
-  policies do not cover (a trigger, an `until:`, a non-static content).
 - Norms extension (Appendix F): a period for the suspension by a power,
   `effects: {suspend: [review], for: 72h}` (design:
   `docs/design/suspend-period.md`). The suspended norm becomes active
@@ -67,6 +93,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   The shared model of the Solidity target (`--shared-model`) refuses a
   contract with a period, with the reason; the per-instance monitor has
   it. Without `for:` nothing changes.
+
 - `cadl codegen -t solidity --shared-model`: the norms monitor of a
   contract without versions is generated as a shared model
   (design: `docs/design/solidity-shared-model.md`). The model (nodes,
@@ -184,26 +211,6 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Solidity target: the per-contract skeletons referred to undeclared
-  `actors_<x>.<attr>`, `state.<x>` and functions, and did not compile.
-  The values are now `stateUint["..."]` and `stateBool["..."]`, keyed
-  by the source text. The orchestrator is named `<SoS>Orchestrator`
-  when the SoS has the name of a contract (it declared the contract
-  twice). Every example now compiles with solc.
-- Solidity norms monitor: the size estimate assumed 1 optimizer run,
-  and solc's default of 200 runs gives up to 7 % larger code, so a
-  monitor accepted by `cadl codegen` could exceed EIP-3860. The
-  estimate now holds for solc 0.8.24 to 0.8.37 with 1 to 200 runs, and
-  the refusal says so and suggests splitting the contract or the
-  python target.
-- Python norms monitor: `next_check()` and `next_deadline()` raised on
-  an instance of a contract that the current regime does not have in
-  force; they return `None`.
-- `norms-check`: a PRISM run out of memory is reported as such, with
-  `CADL_PRISM_JAVAMAXMEM`.
-- Code generation rejected an apostrophe in the `role:` of an actor
-  ("Director's office"); it is now accepted there and written as a
-  JSON string.
 - `cadl norms-check`: the generated PRISM model was not the same from one
   run to the next. The arguments of AND and OR were sorted by `id()`, so
   the case splits followed memory addresses; the same pair of versions
