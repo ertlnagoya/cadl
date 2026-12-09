@@ -766,15 +766,17 @@ def test_norms_monitors_of_opa_and_solidity(target):
     """From cadl 0.3.36 the monitors of the Rego and Solidity targets read the
     current regime (they were refused in 0.3.33 to 0.3.35)."""
     sos = parse(_with_regimes(EXAMPLE, "DELIVERY_SLA"))
-    [m] = norms_monitors(sos, target)
+    # the per-instance form of Solidity (the shared form: test_norms_monitor_shared)
+    kw = {"shared": False} if target == "solidity" else {}
+    [m] = norms_monitors(sos, target, **kw)
     assert m["text"] is not None and m["reasons"] == []
     assert ("norms-monitor-regimes" in m["text"])
     # a contract that every regime has in force: the monitor of the file
     # without the block (no norm reads a parameter)
     other = _with_regimes(EXAMPLE, "DELIVERY_SLA").replace(
         "suspended: [DELIVERY_SLA]", "suspended: []")
-    [m] = norms_monitors(parse(other), target)
-    [plain] = norms_monitors(parse_file(EXAMPLE), target)
+    [m] = norms_monitors(parse(other), target, **kw)
+    [plain] = norms_monitors(parse_file(EXAMPLE), target, **kw)
     assert m["text"] == plain["text"] is not None
 
 
