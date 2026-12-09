@@ -24,6 +24,48 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   the arguments that some norm compares.
 - G-14 warns about an argument that the boundary does not compare, and
   about a name in the arguments that no party binds.
+
+### Changed
+
+- A permission or prohibition of an enforced contract whose message has
+  literal or name arguments now matches only messages with those
+  arguments. Before, G-14 warned that the arguments were not considered.
+- `norms-eval` and the norms monitors of the `python`, `opa` and
+  `solidity` targets evaluate named arguments. `norms-check` translates
+  them: a message with named arguments is in the model with each
+  non-empty choice of the names the message events give, each with one
+  of their values, and counts against the limit of 16 message events.
+  The shared form of the Solidity monitor, the default, leaves out a
+  contract with named arguments and says so; `--per-instance` generates
+  its monitor.
+
+## [0.3.55] — 2026-12-09
+
+### Changed
+
+- `cadl codegen -t solidity` generates the shared form of the norms
+  monitor by default (data contracts, an implementation and
+  `CadlNormsMonitorFactory`, one clone per contract instance), with or
+  without regimes and versions. `--per-instance` generates the form of
+  0.3.54 (one monitor per instance, created with a constructor that
+  writes the model to its storage); `--shared-model` is kept and changes
+  nothing. In the Python API `generate` and `norms_monitors` take
+  `shared=True` by default.
+
+- `cadl check`: a key of `effects:` other than `activate`, `suspend`,
+  `resume`, `discharge` and `for` is an error (N-5); it was ignored in
+  silence. Note that cadl 0.3.54 and earlier ignore `for:` in the same
+  way, and read a suspension with a period as one without.
+
+- Solidity norms monitor: `settle` and `onViolation` moved from the
+  monitor contract into the library `CadlNormsActs`. The runtime code of
+  the monitor with versions and regimes is now about 22.6 KB at most
+  (23.9 KB before), 2.0 KB below EIP-170 (0.7 KB before); the estimates
+  of the runtime code are 16 150 bytes for the monitor (17 250 before)
+  and 15 700 for `CadlNormsActs` (12 200 before).
+
+### Added
+
 - Norms extension (Appendix F): a period for the suspension by a power,
   `effects: {suspend: [review], for: 72h}` (design:
   `docs/design/suspend-period.md`). The suspended norm becomes active
@@ -159,29 +201,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   and item. A replay of the same calls gives the same chain, so the first
   call whose state differs from a claimed one can be found.
 
-### Changed
+### Fixed
 
-- A permission or prohibition of an enforced contract whose message has
-  literal or name arguments now matches only messages with those
-  arguments. Before, G-14 warned that the arguments were not considered.
-- `norms-eval` and the norms monitors of the `python`, `opa` and
-  `solidity` targets evaluate named arguments. `norms-check` translates
-  them: a message with named arguments is in the model with each
-  non-empty choice of the names the message events give, each with one
-  of their values, and counts against the limit of 16 message events.
-  The shared form of the Solidity monitor (`--shared-model`) leaves out
-  a contract with named arguments and says so.
-- `cadl check`: a key of `effects:` other than `activate`, `suspend`,
-  `resume`, `discharge` and `for` is an error (N-5); it was ignored in
-  silence. Note that cadl 0.3.54 and earlier ignore `for:` in the same
-  way, and read a suspension with a period as one without.
-
-- Solidity norms monitor: `settle` and `onViolation` moved from the
-  monitor contract into the library `CadlNormsActs`. The runtime code of
-  the monitor with versions and regimes is now about 22.6 KB at most
-  (23.9 KB before), 2.0 KB below EIP-170 (0.7 KB before); the estimates
-  of the runtime code are 16 150 bytes for the monitor (17 250 before)
-  and 15 700 for `CadlNormsActs` (12 200 before).
+- `cadl norms-check`: the generated PRISM model was not the same from one
+  run to the next. The arguments of AND and OR were sorted by `id()`, so
+  the case splits followed memory addresses; the same pair of versions
+  gave between 3.0 MB and 11.2 MB of PRISM text. They are now sorted by
+  the order in which the nodes were created, and the model is the same on
+  every run. The size of a node is also kept between calls instead of
+  recomputed for every split, which makes building the model about a
+  third faster.
 
 ## [0.3.54] — 2026-12-04
 

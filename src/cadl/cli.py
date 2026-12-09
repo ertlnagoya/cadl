@@ -67,12 +67,19 @@ def main(argv: list[str] | None = None) -> int:
                                   "take, by its estimate (default 16777216, the limit of one "
                                   "transaction of EIP-7825 from the Osaka fork; 0: no limit, for "
                                   "a network without it)")
-    codegen_cmd.add_argument("--shared-model", dest="shared_model", action="store_true",
-                             help="solidity: the model of a norms monitor is written once, in "
-                                  "data contracts, and each contract instance is a clone made by "
+    codegen_cmd.add_argument("--per-instance", dest="shared_model", action="store_false",
+                             help="solidity: each contract instance is one norms monitor that "
+                                  "writes the model of its contract into its own storage (the "
+                                  "form before cadl 0.3.55; simpler to deploy for a contract with "
+                                  "few instances). By default the model is written once, in data "
+                                  "contracts, and each instance is a clone made by "
                                   "CadlNormsMonitorFactory.create(reporter) (create(reporter, "
                                   "orchestrator) with regimes or versions), which keeps only its "
                                   "state")
+    codegen_cmd.add_argument("--shared-model", dest="shared_model", action="store_true",
+                             help="solidity: the shared model, the default (kept for scripts "
+                                  "that name it)")
+    codegen_cmd.set_defaults(shared_model=True)
 
     # agents-decide command
     decide_cmd = subparsers.add_parser(

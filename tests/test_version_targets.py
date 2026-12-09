@@ -329,10 +329,13 @@ def test_solidity_codegen_takes_the_versions(tmp_path):
     v1, v2 = EXAMPLES / "amendment_norms_v1.cadl", EXAMPLES / "amendment_norms_v2.cadl"
     [m] = norms_monitors(parse_file(v2), "solidity")
     assert m["text"] is None and "--version" in m["reasons"][0]
-    [m] = norms_monitors(parse_file(v2), "solidity", [parse_file(v1)])
-    [m1] = norms_monitors(parse_file(v1), "solidity", [parse_file(v2)])
+    # the per-instance form (the shared form is tested in test_norms_monitor_shared)
+    [m] = norms_monitors(parse_file(v2), "solidity", [parse_file(v1)], shared=False)
+    [m1] = norms_monitors(parse_file(v1), "solidity", [parse_file(v2)], shared=False)
     assert m["text"] is not None and m["text"] == m1["text"]
     assert "versions 1, 2" in m["text"] and "is CadlNormsMonitorVersions {" in m["text"]
+    [s] = norms_monitors(parse_file(v2), "solidity", [parse_file(v1)])
+    assert s["shared"] and "contract CadlNormsMonitorFactory" in s["text"]
     proc = subprocess.run(
         [sys.executable, "-c", "import sys;from cadl.cli import main;sys.argv=['cadl',*sys.argv[1:]];"
          "sys.exit(main())", "codegen", str(v2), "-t", "solidity", "--version", str(v1),
