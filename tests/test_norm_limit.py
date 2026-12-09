@@ -458,4 +458,4 @@ def test_shared_model_leaves_out_limit():
     [r] = norms_monitors(make_sos(MIXED), "solidity", shared=True)
     assert r["text"] is None
     assert r["reasons"] == ["may_use: the shared model does not hold limit:; the monitor "
-                            "per instance (without --shared-model) evaluates it"]
+                            "per instance (--per-instance) evaluates it"]
