@@ -122,9 +122,9 @@ def _many(n: int):
 
 def test_auto_splits_a_monitor_above_a_limit_into_few_parts():
     sos = _many(40)
-    [refused] = norms_monitors(sos, "solidity", split="off")
+    [refused] = norms_monitors(sos, "solidity", split="off", shared=False)
     assert refused["text"] is None and "too large" in refused["reasons"][0]
-    parts = norms_monitors(sos, "solidity")
+    parts = norms_monitors(sos, "solidity", shared=False)
     assert 2 <= len(parts) < 40
     assert [m["part"] for m in parts] == list(range(1, len(parts) + 1))
     assert all(m["parts"] == len(parts) and m["text"] is not None for m in parts)
@@ -158,5 +158,5 @@ def test_one_group_too_large_keeps_the_refusal():
                 f"content: \"A.x{i} >= {i} AND A.y{i} == true\", deadline: 5s}}\n"
                 for i in range(1, 40)))
     sos = parse(text)
-    [m] = norms_monitors(sos, "solidity")
+    [m] = norms_monitors(sos, "solidity", shared=False)
     assert m["text"] is None and "part" not in m and "too large" in m["reasons"][0]

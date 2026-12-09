@@ -15,14 +15,42 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   the branch `C` selects, and it has none while `C` has none (F.5).
   `cadl check` refuses a temporal operator inside it and branches that
   are literals of different types (N-16). `cadl norms-eval`, the norms
-  monitors of the Python, OPA and Solidity targets (also in the shared
-  form, `--shared-model`), the Python target,
+  monitors of the Python, OPA and Solidity targets (the shared form
+  and the per-instance one), the Python target,
   the Solidity target's contract code, the predicate evaluator of the
   unity-csharp target, and the SMT checks of `cadl verify` (`If`)
   evaluate it. `cadl norms-check` translates it: the condition and both
   branches are read like the other parts of a predicate. The contract
   policy of the OPA target leaves such a predicate out as it does a
   quantifier, with the reason.
+
+## [0.3.55] — 2026-12-09
+
+### Changed
+
+- `cadl codegen -t solidity` generates the shared form of the norms
+  monitor by default (data contracts, an implementation and
+  `CadlNormsMonitorFactory`, one clone per contract instance), with or
+  without regimes and versions. `--per-instance` generates the form of
+  0.3.54 (one monitor per instance, created with a constructor that
+  writes the model to its storage); `--shared-model` is kept and changes
+  nothing. In the Python API `generate` and `norms_monitors` take
+  `shared=True` by default.
+
+- `cadl check`: a key of `effects:` other than `activate`, `suspend`,
+  `resume`, `discharge` and `for` is an error (N-5); it was ignored in
+  silence. Note that cadl 0.3.54 and earlier ignore `for:` in the same
+  way, and read a suspension with a period as one without.
+
+- Solidity norms monitor: `settle` and `onViolation` moved from the
+  monitor contract into the library `CadlNormsActs`. The runtime code of
+  the monitor with versions and regimes is now about 22.6 KB at most
+  (23.9 KB before), 2.0 KB below EIP-170 (0.7 KB before); the estimates
+  of the runtime code are 16 150 bytes for the monitor (17 250 before)
+  and 15 700 for `CadlNormsActs` (12 200 before).
+
+### Added
+
 - Norms extension (Appendix F): a period for the suspension by a power,
   `effects: {suspend: [review], for: 72h}` (design:
   `docs/design/suspend-period.md`). The suspended norm becomes active
@@ -158,19 +186,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   and item. A replay of the same calls gives the same chain, so the first
   call whose state differs from a claimed one can be found.
 
-### Changed
+### Fixed
 
-- `cadl check`: a key of `effects:` other than `activate`, `suspend`,
-  `resume`, `discharge` and `for` is an error (N-5); it was ignored in
-  silence. Note that cadl 0.3.54 and earlier ignore `for:` in the same
-  way, and read a suspension with a period as one without.
-
-- Solidity norms monitor: `settle` and `onViolation` moved from the
-  monitor contract into the library `CadlNormsActs`. The runtime code of
-  the monitor with versions and regimes is now about 22.6 KB at most
-  (23.9 KB before), 2.0 KB below EIP-170 (0.7 KB before); the estimates
-  of the runtime code are 16 150 bytes for the monitor (17 250 before)
-  and 15 700 for `CadlNormsActs` (12 200 before).
+- `cadl norms-check`: the generated PRISM model was not the same from one
+  run to the next. The arguments of AND and OR were sorted by `id()`, so
+  the case splits followed memory addresses; the same pair of versions
+  gave between 3.0 MB and 11.2 MB of PRISM text. They are now sorted by
+  the order in which the nodes were created, and the model is the same on
+  every run. The size of a node is also kept between calls instead of
+  recomputed for every split, which makes building the model about a
+  third faster.
 
 ## [0.3.54] — 2026-12-04
 

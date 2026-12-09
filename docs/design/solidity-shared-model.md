@@ -1,9 +1,10 @@
 # Design: a shared model for the Solidity norms monitor (cadl 0.3.55)
 
-Status: being implemented on branch `claude/solidity-monitor-scale-64819a`
-(item 7, option B of the IW3IP combo study). The shared form covers the
-monitor without versions, with or without regimes, and the monitor with
-versions, with or without regimes (see "Versions").
+Status: implemented (item 7, option B of the IW3IP combo study). The
+shared form covers the monitor without versions, with or without
+regimes, and the monitor with versions, with or without regimes (see
+"Versions"); it is the default of `cadl codegen -t solidity`, and
+`--per-instance` gives the per-instance form.
 
 ## Problem
 
@@ -117,12 +118,13 @@ the libraries, the data of the model, the implementation and a factory;
 
 ## Compatibility
 
-`cadl codegen -t solidity` keeps the per-instance form by default.
-`--shared-model` generates the shared form (for the monitors without
-versions, with or without regimes). The two forms have the same
+`cadl codegen -t solidity` generates the shared form by default (from
+step 5), with or without regimes and versions; `--per-instance` gives
+the per-instance form (`--shared-model` is kept and changes nothing).
+The two forms have the same
 operations, events and verdicts; the tests run the same traces on both
 and compare them with the reference evaluator (`cadl norms-eval`).
-`--shared-model` and `--split-norms` combine: each part gets its model
+The shared form and `--split-norms` combine: each part gets its model
 and implementation; with the shared form a split is rarely needed.
 
 ## Costs (expected)
@@ -395,4 +397,7 @@ instead of 13.0M per instance, the deployment 9.4M.
    Done (see "Versions with regimes").
 5. Retire the per-instance form once the shared form covers the four
    variants (or keep it for small contracts, where it is simpler to
-   deploy).
+   deploy). Done: the shared form is the default and the per-instance
+   form is kept behind `--per-instance`. Its generator is also the text
+   that the shared form is derived from (`norms_monitor_shared*.py`
+   edit it), so it stays in the code.
