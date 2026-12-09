@@ -6,6 +6,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `cadl codegen -t solidity` generates the shared form of the norms
+  monitor by default (data contracts, an implementation and
+  `CadlNormsMonitorFactory`, one clone per contract instance), with or
+  without regimes and versions. `--per-instance` generates the form of
+  0.3.54 (one monitor per instance, created with a constructor that
+  writes the model to its storage); `--shared-model` is kept and changes
+  nothing. In the Python API `generate` and `norms_monitors` take
+  `shared=True` by default.
+
 ### Added
 
 - `cadl norms-check --norms ID,...` checks a part of the norms of a
@@ -193,6 +204,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - Code generation rejected an apostrophe in the `role:` of an actor
   ("Director's office"); it is now accepted there and written as a
   JSON string.
+- `cadl norms-check`: the generated PRISM model was not the same from one
+  run to the next. The arguments of AND and OR were sorted by `id()`, so
+  the case splits followed memory addresses; the same pair of versions
+  gave between 3.0 MB and 11.2 MB of PRISM text. They are now sorted by
+  the order in which the nodes were created, and the model is the same on
+  every run. The size of a node is also kept between calls instead of
+  recomputed for every split, which makes building the model about a
+  third faster.
 
 ## [0.3.54] — 2026-12-04
 

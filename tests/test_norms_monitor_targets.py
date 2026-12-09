@@ -225,7 +225,7 @@ class TestGeneration:
         with pytest.raises(NormsTargetUnsupported, match="EIP-3860"):
             generate_norms_monitor_sol(sos, sos.contracts[0])
         # from cadl 0.3.55 such a contract is split (test_norms_monitor_split.py)
-        [m] = norms_monitors(sos, "solidity", split="off")
+        [m] = norms_monitors(sos, "solidity", split="off", shared=False)
         assert m["text"] is None and "too large" in m["reasons"][0]
 
     def test_solidity_names_the_bare_names_of_temporal_operators(self):
@@ -619,7 +619,7 @@ def test_every_solidity_monitor_compiles_within_the_size_limit(tmp_path):
     seen = 0
     for path in sorted(EXAMPLES.glob("*.cadl")) + [RICH]:
         sos = parse_file(path)
-        for m in norms_monitors(sos, "solidity"):
+        for m in norms_monitors(sos, "solidity", shared=False):
             if m["text"] is None:
                 continue
             compiled = S.compile_solidity(m["text"], m["file"], tmp_path / f"{path.stem}")
@@ -659,9 +659,9 @@ def test_the_creation_gas_is_checked_against_eip_7825():
     with pytest.raises(MonitorTooLarge, match="EIP-7825"):
         generate_norms_monitor_sol(rich, rich.contracts[0],
                                    creation_gas_limit=M.CREATION_GAS_LIMIT)
-    parts = norms_monitors(rich, "solidity")
+    parts = norms_monitors(rich, "solidity", shared=False)
     assert len(parts) >= 2 and all(m["text"] for m in parts)
-    [whole] = norms_monitors(rich, "solidity", creation_gas_limit=None)
+    [whole] = norms_monitors(rich, "solidity", creation_gas_limit=None, shared=False)
     assert whole["text"] is not None and "part" not in whole
 
 
@@ -688,7 +688,7 @@ def test_evm_creation_gas_is_below_the_estimate(runs, tmp_path):
     cases = [(parse_file(EXAMPLE), []), (parse_file(RICH), []),
              (parse_file(v2), [parse_file(v1)])]
     for k, (sos, versions) in enumerate(cases):
-        for m in norms_monitors(sos, "solidity", versions, creation_gas_limit=None):
+        for m in norms_monitors(sos, "solidity", versions, creation_gas_limit=None, shared=False):
             if m["text"] is None:
                 continue
             name = m["file"][:-4]
@@ -1754,7 +1754,7 @@ def test_runtime_estimate_of_a_monitor_with_versions_is_above_solc(tmp_path):
     (`runtime_estimate`, cadl 0.3.55)."""
     from cadl.codegen.solidity.norms_monitor_sol import RUNTIME_LIMIT, runtime_estimate
     v1, v2 = EXAMPLES / "amendment_norms_v1.cadl", EXAMPLES / "amendment_norms_v2.cadl"
-    [m] = norms_monitors(parse_file(v2), "solidity", [parse_file(v1)])
+    [m] = norms_monitors(parse_file(v2), "solidity", [parse_file(v1)], shared=False)
     assert m["text"] is not None, m["reasons"]
     estimate = runtime_estimate(m["text"])
     for runs in (1, 200):

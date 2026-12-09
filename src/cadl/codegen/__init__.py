@@ -21,7 +21,7 @@ AGENT_TARGETS = {"agent-rego", "agent-cedar"}
 
 def generate(sos: SoSDefinition, output_dir: Path, target: str = "python",
              versions: list | None = None, split: str = "auto",
-             creation_gas_limit: int | None = -1, shared: bool = False) -> None:
+             creation_gas_limit: int | None = -1, shared: bool = True) -> None:
     """Generate runtime code from a CADL SoS definition.
 
     Args:
@@ -43,7 +43,9 @@ def generate(sos: SoSDefinition, output_dir: Path, target: str = "python",
         creation_gas_limit: the gas that the creation of a Solidity norms
             monitor may take (default 2**24, EIP-7825; None: no limit).
         shared: Solidity norms monitors with a shared model (see
-            `norms_monitors`, from cadl 0.3.55).
+            `norms_monitors`; the default from cadl 0.3.55); False gives the
+            per-instance form, one contract per instance with the model in
+            its storage.
     """
     if target not in SUPPORTED_TARGETS:
         raise ValueError(f"Unsupported target: {target!r}. Choose from: {sorted(SUPPORTED_TARGETS)}")
@@ -87,7 +89,7 @@ def omitted_temporal_items(sos: SoSDefinition) -> list[tuple[str, str, str]]:
 
 def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None,
                    split: str = "auto", creation_gas_limit: int | None = -1,
-                   shared: bool = False) -> list[dict]:
+                   shared: bool = True) -> list[dict]:
     """The norms monitors that the OPA or Solidity target generates for a
     file that declares norms 0.1 (Appendix F, F.5; Appendix D), one entry
     per contract: ``{"contract", "file", "text", "reasons", "left_out"}``.
@@ -113,8 +115,12 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
     shared model (data contracts, an implementation and
     CadlNormsMonitorFactory, whose clones are the monitors of the
     instances; docs/design/solidity-shared-model.md), with or without
-    regimes and versions; its entry has ``"shared": True``. A shared model is not split by `split` "auto": its creation
-    does not grow with the model."""
+    regimes and versions; its entry has ``"shared": True``. It is the
+    default from cadl 0.3.55; with `shared` False each instance is one
+    contract that writes the model into its storage (the per-instance
+    form, simpler to deploy for a contract with few instances). A shared
+    model is not split by `split` "auto": its creation does not grow with
+    the model."""
     from ..norms import norms_declared
     from .norms_ir import NormsTargetUnsupported, check_versions, unsupported_items
     if target not in ("opa", "solidity") or not norms_declared(sos):
@@ -311,7 +317,7 @@ def _added_contracts(sos: SoSDefinition, versions: list) -> list:
 
 def _generate_target(sos: SoSDefinition, output_dir: Path, target: str,
                      versions: list | None = None, split: str = "auto",
-                     creation_gas_limit: int | None = -1, shared: bool = False) -> None:
+                     creation_gas_limit: int | None = -1, shared: bool = True) -> None:
     versions = list(versions or [])
     if versions and target not in ("solidity", "opa", "unity-csharp"):
         raise ValueError(f"target {target!r} does not take the other versions of a run "
