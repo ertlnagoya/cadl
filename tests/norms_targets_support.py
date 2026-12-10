@@ -687,6 +687,14 @@ def _flat(prefix: str, obj: dict, out: list) -> None:
             out.append(sol_value(key, v))
 
 
+def _sol_args(args) -> list:
+    """The arguments of a message: positional ones without a name, named
+    ones (an object) with their names."""
+    if isinstance(args, dict):
+        return [sol_value(k, v) for k, v in args.items()]
+    return [sol_value("", a) for a in args]
+
+
 def sol_run(lines: list, quantities: list) -> dict:
     """A trace as the calls of the Solidity monitor."""
     recs = records(lines)
@@ -700,7 +708,7 @@ def sol_run(lines: list, quantities: list) -> dict:
     steps = []
     for rec in recs:
         values = [sol_value(k, v) for k, v in rec.get("values", {}).items()]
-        msgs = [[m["from"], m["to"], m["name"], [sol_value("", a) for a in m.get("args", [])]]
+        msgs = [[m["from"], m["to"], m["name"], _sol_args(m.get("args", []))]
                 for m in rec.get("messages", [])]
         steps.append({"observe": [fixed(rec["t"], "t"), values, msgs, "state" in rec,
                                   rec.get("state", ""), rec.get("end") is True]})

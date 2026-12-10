@@ -384,8 +384,16 @@ def _term(term: Any, where: str, exprs: _Exprs) -> dict | None:
         out["sender"] = _pattern(term.sender, ranges, where, exprs)
         out["receiver"] = _pattern(term.receiver, ranges, where, exprs)
         out["name"] = term.msg_name
-        out["args"] = (None if term.msg_args is None
-                       else [exprs.convert(a, where) for a in term.msg_args])
+        kwargs = getattr(term, "msg_kwargs", None)
+        if kwargs:
+            # named arguments (F.3): the values in `args`, their names in
+            # `arg_names`; the message has them in an object
+            out["args"] = [exprs.convert(a, where) for a in kwargs.values()]
+            out["arg_names"] = list(kwargs)
+        else:
+            out["args"] = (None if term.msg_args is None
+                           else [exprs.convert(a, where) for a in term.msg_args])
+            out["arg_names"] = None
     elif term.kind == "predicate":
         out["expr"] = exprs.convert(term.expr, where)
     return out

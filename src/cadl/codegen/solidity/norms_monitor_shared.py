@@ -56,7 +56,10 @@ VAL = ("tuple", ["uint", "int", "string"])
 NODE = ("tuple", ["uint", "uint", "uint", "uint", "int", "uint", "string", "string", "string",
                   ("array", "uint"), VAL])
 PAT = ("tuple", ["string", "uint", "string", "bool", "int", "int"])
-TERM = ("tuple", ["uint", "string", "uint", PAT, PAT, "string", "bool", ("array", "uint")])
+# the last field is argNames, always empty: the shared model leaves out
+# named arguments
+TERM = ("tuple", ["uint", "string", "uint", PAT, PAT, "string", "bool", ("array", "uint"),
+                  ("array", "string")])
 # hasLimit (after kind) and limit (before the kind of content) are always
 # false and 0: the shared model leaves out limit:
 NORM = ("tuple", ["string", "uint", "bool", "int", "int", "int", "bool", "int", "bool", "bool",
@@ -235,13 +238,18 @@ def model_of(text: str) -> dict:
             md["nodes"][-1][9].append(_value(a[0]))
         elif (a := _call(line.removeprefix("tm = "), "_term")) is not None:
             kind, text_, root, msg, has_args = (_value(x) for x in a)
-            tm = [kind, text_, root, _empty_pat(), _empty_pat(), msg, has_args, []]
+            tm = [kind, text_, root, _empty_pat(), _empty_pat(), msg, has_args, [], []]
             md["terms"].append(tm)
         elif (a := _call(line, "_pat")) is not None:
             target = {"tm.sender": (tm, 3), "tm.receiver": (tm, 4), "d.bearer": (d, 9)}[a[0]]
             target[0][target[1]] = _pat(a[1:])
         elif (a := _call(line, "tm.args.push")) is not None:
             tm[7].append(_value(a[0]))
+        elif _call(line, "tm.argNames.push") is not None:
+            raise NormsTargetUnsupported([
+                f"{tm[1].decode(errors='replace')}: the shared model does not hold named "
+                f"arguments; the monitor per instance (--per-instance) evaluates "
+                f"them"])
         elif (a := _call(line.removeprefix("d = "), "_norm")) is not None:
             v = [_value(x) for x in a]
             # id kind trigger until content hasDeadline deadline target hasBearer bearer

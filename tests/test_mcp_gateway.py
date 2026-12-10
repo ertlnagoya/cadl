@@ -253,6 +253,29 @@ class TestScenarios:
         assert "zq-secret-arg" not in r.trace.read_text() + r.audit.read_text()   # no arguments
         capsys.readouterr()
 
+    def test_named_arguments_a_norm_compares(self, tmp_path, capsys):
+        """The arguments of a call are the named arguments of the message
+        (G.4); only those that a norm compares are in the trace."""
+        f = tmp_path / "governance.cadl"
+        old = 'content: "PLANNER -> TICKETS : search_tickets"'
+        assert old in EXAMPLE.read_text()
+        f.write_text(EXAMPLE.read_text().replace(
+            old, "content: 'PLANNER -> TICKETS : search_tickets(scope = \"public\")'"))
+        r = Run(tmp_path, agent="PLANNER", server="TICKETS", cadl=f)
+        r.call(1, "search_tickets", q="zq-secret-arg", scope="public")
+        assert r.response(1)["result"]["content"][0]["text"] == "search_tickets done"
+        r.call(2, "search_tickets", q="zq-secret-arg", scope="private")
+        assert is_denial(r.response(2), "reason: default")
+        r.close()
+        assert r.server_calls() == ["search_tickets"]
+        assert decisions(r.replay_check(tmp_path)) == [
+            ("PLANNER", "search_tickets", "allow", "permission"),
+            ("PLANNER", "search_tickets", "deny", "default")]
+        trace = r.trace.read_text()
+        assert '"args": {"scope": "public"}' in trace
+        assert "zq-secret-arg" not in trace + r.audit.read_text()
+        capsys.readouterr()
+
     def test_deny_without_permission(self, tmp_path, capsys):
         r = Run(tmp_path, agent="SUMMARIZER", server="FILES", key=True)
         r.call("a", "read_file", path="/etc/passwd")

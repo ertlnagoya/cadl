@@ -1846,7 +1846,7 @@ uint8 constant T_PREDICATE = 3;
 uint8 constant T_ERROR = 4;
 
 struct Pat { string name; uint8 ik; string idx; bool hasRange; int256 lo; int256 hi; }
-struct Term { uint8 kind; string text; uint256 root; Pat sender; Pat receiver; string msgName; bool hasArgs; uint256[] args; }
+struct Term { uint8 kind; string text; uint256 root; Pat sender; Pat receiver; string msgName; bool hasArgs; uint256[] args; string[] argNames; }
 struct NormDef {
     // hasLimit: `limit:` (F.5, item 9), next to kind so that the judge
     // loop reads it from a slot it reads anyway
@@ -2285,8 +2285,29 @@ library CadlNormsActs {
         if (keccak256(bytes(x.name)) != keccak256(bytes(term.msgName))) return false;
         if (!actorMatches(m, term.sender, x.from) || !actorMatches(m, term.receiver, x.to)) return false;
         if (!term.hasArgs) return true;
+        if (term.argNames.length > 0) {
+            // named arguments (F.3): the message has each of them, by name,
+            // with an equal value; it may have others
+            for (uint256 a = 0; a < term.args.length; a++) {
+                bytes32 h = keccak256(bytes(term.argNames[a]));
+                bool found;
+                uint256 b;
+                for (b = 0; b < x.args.length; b++) {
+                    if (bytes(x.args[b].name).length > 0 && keccak256(bytes(x.args[b].name)) == h) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) return false;
+                Val memory w = CadlNormsEval.evaluate(m.data, term.args[a], n, n);
+                if (!eqRaw(w, x.args[b])) return false;
+            }
+            return true;
+        }
+        // positional arguments: a message with named ones does not match
         if (term.args.length != x.args.length) return false;
         for (uint256 a = 0; a < term.args.length; a++) {
+            if (bytes(x.args[a].name).length > 0) return false;
             Val memory w = CadlNormsEval.evaluate(m.data, term.args[a], n, n);
             if (!eqRaw(w, x.args[a])) return false;
         }

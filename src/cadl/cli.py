@@ -88,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
              "(agent governance extension, agents 0.1)",
         description="Reference decision function of the agent governance "
                     "extension (Appendix G, G.5) for one message. The policy input "
-                    "(G.10) has 'message' (from, to, name) and optionally 'now' and "
+                    "(G.10) has 'message' (from, to, name, optional args) and optionally 'now' and "
                     "'instances' (bindings, in_force, derived). Stateless: holds, "
                     "grants and revocations belong to a host runtime. Exit status: "
                     "0 allow, 1 deny, 3 escalate, 2 usage error.")

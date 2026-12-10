@@ -130,7 +130,7 @@ SOLC_CHECKED = ("0.8.24", "0.8.37")
 # them against solc. From cadl 0.3.55 settle and onViolation are in
 # CadlNormsActs (the monitor was 17 250 bytes, CadlNormsActs 12 200).
 RUNTIME_ESTIMATE = {"monitor": 16420, "CadlNormsValues": 7810, "CadlNormsEval": 11670,
-                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 17110,
+                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 17790,
                     "CadlNormsMulti": 16270}
 
 
@@ -762,6 +762,7 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef,
             terms.append(f"        _pat(tm.sender, {_pat_args(t['sender'])});")
             terms.append(f"        _pat(tm.receiver, {_pat_args(t['receiver'])});")
             terms.extend(f"        tm.args.push({a});" for a in (t["args"] or []))
+            terms.extend(f"        tm.argNames.push({_s(k)});" for k in (t.get("arg_names") or []))
         else:
             root = t.get("expr") or 0
             terms.append(f"        _term({kind}, {_s(t['text'])}, {root}, \"\", false);")
@@ -1319,6 +1320,7 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
             terms.append(f"        _pat(tm.sender, {_pat_args(t['sender'])});")
             terms.append(f"        _pat(tm.receiver, {_pat_args(t['receiver'])});")
             terms.extend(f"        tm.args.push({a});" for a in (t["args"] or []))
+            terms.extend(f"        tm.argNames.push({_s(k)});" for k in (t.get("arg_names") or []))
         else:
             root = t.get("expr") or 0
             terms.append(f"        _term({kind}, {_s(t['text'])}, {root}, \"\", false);")

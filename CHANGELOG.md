@@ -8,6 +8,22 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Named arguments in the message of a message event (F.3):
+  `HOLDER[i] -> API : ingest(dataset = d)` matches a message whose
+  `args` is an object with `dataset` equal to the value of `d`; the
+  message may have other arguments. Positional arguments still need a
+  list of the same length. A trace message may give `args` as an object.
+- The boundary compares the arguments of a message (G.4); before, it
+  ignored them. A literal is compared with the argument, a bare name
+  with the binding of the contract instance. A name the instance does
+  not bind, or a policy input without `message.args`, matches unknown
+  and is resolved fail-closed. Other arguments are not compared, as
+  before. agents-decide, agents-run, agent-rego and agent-cedar
+  (`context.args`) do this; the MCP gateway passes the `arguments` of
+  `tools/call` as named arguments. The gateway writes to its trace only
+  the arguments that some norm compares.
+- G-14 warns about an argument that the boundary does not compare, and
+  about a name in the arguments that no party binds.
 - Norms extension (Appendix F): `limit: n` on a permission or a
   prohibition whose content is a message event or an institutional
   event (N-20). Each matching message and each creation of the event
@@ -104,6 +120,20 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   at the observation that activates it, so it is never judged.
 - `cadl codegen -t agent-cedar` warns about each norm that the Cedar
   policies do not cover (a trigger, an `until:`, a non-static content).
+
+### Changed
+
+- A permission or prohibition of an enforced contract whose message has
+  literal or name arguments now matches only messages with those
+  arguments. Before, G-14 warned that the arguments were not considered.
+- `norms-eval` and the norms monitors of the `python`, `opa` and
+  `solidity` targets evaluate named arguments. `norms-check` translates
+  them: a message with named arguments is in the model with each
+  non-empty choice of the names the message events give, each with one
+  of their values, and counts against the limit of 16 message events.
+  The shared form of the Solidity monitor, the default, leaves out a
+  contract with named arguments and says so; `--per-instance` generates
+  its monitor.
 
 ### Fixed
 
