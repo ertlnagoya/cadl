@@ -56,7 +56,7 @@ def _next_deadline(eng, t: float):
         return None
     due = [t + max(x.deadline - x.elapsed(t), 0.0) for x in eng.norms
            if x.state == "active" and not x.frozen and x.deadline is not None
-           and x.d.kind in ("obligation", "prohibition") and x.elapsed(t) <= x.deadline + 1e-9]
+           and x.d.kind in ("obligation", "prohibition", "permission") and x.elapsed(t) <= x.deadline + 1e-9]
     due += _after_periods(eng, t)
     return _round(min(due)) if due else None
 
@@ -231,7 +231,7 @@ def _regime_deadline(eng, o):
     c = o.c
     due = [c + max(x.deadline - x.elapsed(c), 0) for x in eng.norms
            if x.state == "active" and not x.frozen and x.deadline is not None
-           and x.d.kind in ("obligation", "prohibition") and x.elapsed(c) <= x.deadline]
+           and x.d.kind in ("obligation", "prohibition", "permission") and x.elapsed(c) <= x.deadline]
     due += _after_periods(eng, c)
     return _round(min(due) - c + o.t) if due else None
 
@@ -687,6 +687,14 @@ def _flat(prefix: str, obj: dict, out: list) -> None:
             out.append(sol_value(key, v))
 
 
+def _sol_args(args) -> list:
+    """The arguments of a message: positional ones without a name, named
+    ones (an object) with their names."""
+    if isinstance(args, dict):
+        return [sol_value(k, v) for k, v in args.items()]
+    return [sol_value("", a) for a in args]
+
+
 def sol_run(lines: list, quantities: list) -> dict:
     """A trace as the calls of the Solidity monitor."""
     recs = records(lines)
@@ -700,7 +708,7 @@ def sol_run(lines: list, quantities: list) -> dict:
     steps = []
     for rec in recs:
         values = [sol_value(k, v) for k, v in rec.get("values", {}).items()]
-        msgs = [[m["from"], m["to"], m["name"], [sol_value("", a) for a in m.get("args", [])]]
+        msgs = [[m["from"], m["to"], m["name"], _sol_args(m.get("args", []))]
                 for m in rec.get("messages", [])]
         steps.append({"observe": [fixed(rec["t"], "t"), values, msgs, "state" in rec,
                                   rec.get("state", ""), rec.get("end") is True]})

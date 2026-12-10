@@ -88,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
              "(agent governance extension, agents 0.1)",
         description="Reference decision function of the agent governance "
                     "extension (Appendix G, G.5) for one message. The policy input "
-                    "(G.10) has 'message' (from, to, name) and optionally 'now' and "
+                    "(G.10) has 'message' (from, to, name, optional args) and optionally 'now' and "
                     "'instances' (bindings, in_force, derived). Stateless: holds, "
                     "grants and revocations belong to a host runtime. Exit status: "
                     "0 allow, 1 deny, 3 escalate, 2 usage error.")
@@ -184,6 +184,45 @@ def main(argv: list[str] | None = None) -> int:
                                   "addition to the files that the version entries attach")
     dverify_cmd.add_argument("--format", choices=["text", "json"], default="text",
                              help="Output format (default: text)")
+
+    # assurance-gsn command
+    agsn_cmd = subparsers.add_parser(
+        "assurance-gsn",
+        help="Write an assurance case in GSN that the norms of a model hold, from the "
+             "results of verify, norms-check, the behaviour simulator and a decision record",
+        description="Write an assurance case in GSN: the top goal is that the norms of the "
+                    "model hold, argued over the interests they serve (purpose 0.1) or over "
+                    "the contracts, with one goal per norm. The evidence is what the tools "
+                    "found: cadl verify (run here unless --no-verify), the JSON reports of "
+                    "cadl norms-check, the summary.json of the simulator of "
+                    "`cadl sim-gen -t behaviour`, and a decision record checked with "
+                    "cadl decisions-verify. What the evidence shows against a goal is a "
+                    "counter node; a norm without evidence is an undeveloped goal. Exit "
+                    "status: 0 no counter evidence, 1 counter evidence, 2 usage error.")
+    agsn_cmd.add_argument("file", type=Path, help="CADL file that declares norms: 0.1")
+    agsn_cmd.add_argument("--norms-check", dest="norms_check", action="append", default=[],
+                          type=Path, metavar="REPORT.json",
+                          help="Output of `cadl norms-check --format json` (repeatable)")
+    agsn_cmd.add_argument("--simulation", action="append", default=[], type=Path,
+                          metavar="SUMMARY.json",
+                          help="summary.json of the behaviour simulator (repeatable)")
+    agsn_cmd.add_argument("--decisions", type=Path, default=None, metavar="DECISIONS.jsonl",
+                          help="Decision record; its errors (L-1 to L-11) become counter "
+                               "nodes")
+    agsn_cmd.add_argument("--decisions-key", type=Path, default=None, metavar="FILE",
+                          help="Key file of a keyed decision record")
+    agsn_cmd.add_argument("--version", dest="versions", action="append", default=[],
+                          type=Path, metavar="FILE.cadl",
+                          help="A CADL file of a version of the model, for the decision "
+                               "record (repeatable)")
+    agsn_cmd.add_argument("--no-verify", dest="verify", action="store_false",
+                          help="Do not run cadl verify")
+    agsn_cmd.add_argument("--format", choices=["yaml", "json", "dot"], default="yaml",
+                          help="Output format (default: yaml, the gsn.yaml of "
+                               "cadl-robot-town)")
+    agsn_cmd.add_argument("-o", "--output", type=Path, default=None, metavar="FILE",
+                          help="Write the case to FILE and a summary to standard output "
+                               "(default: the case to standard output)")
 
     # mcp-gateway command
     gw_cmd = subparsers.add_parser(
@@ -801,6 +840,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_audit_verify(args)
     elif args.command == "decisions-verify":
         return _cmd_decisions_verify(args)
+    elif args.command == "assurance-gsn":
+        return _cmd_assurance_gsn(args)
     elif args.command == "mcp-gateway":
         from .mcp_gateway import cli_gateway
         return cli_gateway(args)
@@ -1726,6 +1767,68 @@ def _cmd_audit_verify(args: argparse.Namespace) -> int:
     else:
         print(format_verify_text(result))
     return 0 if result["valid"] else 1
+
+
+def _cmd_assurance_gsn(args: argparse.Namespace) -> int:
+    """`cadl assurance-gsn`: exit status 0 when the case has no counter
+    evidence, 1 when it has, 2 on a usage error."""
+    import json
+
+    from .assurance import (AssuranceError, build, format_summary, read_norms_check,
+                            read_simulations, to_dot, to_yaml)
+    from .parser import parse_file
+    from .type_checker import type_check
+
+    path = args.file
+    if not path.exists():
+        print(f"Error: File not found: {path}", file=sys.stderr)
+        return 2
+    try:
+        sos = parse_file(path)
+    except Exception as e:  # noqa: BLE001
+        print(f"Parse error: {e}", file=sys.stderr)
+        return 2
+    check = type_check(sos)
+    if not check.ok:
+        print(f"Error: {path} has {len(check.errors)} type-check error(s):", file=sys.stderr)
+        for error in check.errors:
+            print(f"  {error}", file=sys.stderr)
+        return 2
+    for p in [*args.norms_check, *args.simulation, *args.versions,
+              *([args.decisions] if args.decisions else [])]:
+        if not p.exists():
+            print(f"Error: File not found: {p}", file=sys.stderr)
+            return 2
+    try:
+        nc = read_norms_check(args.norms_check) if args.norms_check else None
+        sim = read_simulations(args.simulation) if args.simulation else None
+        results = None
+        if args.verify:
+            from .verifier import verify
+            results = verify(sos)
+        dec = None
+        if args.decisions:
+            from .audit_log import AuditKeyError, read_key
+            from .decisions import verify as dverify
+            try:
+                key = read_key(args.decisions_key) if args.decisions_key else None
+                dec = dverify(args.decisions, key=key, versions=args.versions)
+            except AuditKeyError as e:
+                print(f"Error: {e}", file=sys.stderr)
+                return 2
+        case = build(sos, path, results, nc, sim, dec,
+                     str(args.decisions) if args.decisions else None)
+    except AssuranceError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
+    text = {"yaml": to_yaml, "dot": to_dot,
+            "json": lambda c: json.dumps(c, indent=1, ensure_ascii=False) + "\n"}[args.format](case)
+    if args.output:
+        args.output.write_text(text)
+        print(format_summary(case))
+    else:
+        sys.stdout.write(text)
+    return 1 if case["summary"]["counters"] else 0
 
 
 def _cmd_decisions_verify(args: argparse.Namespace) -> int:

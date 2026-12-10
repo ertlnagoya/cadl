@@ -111,6 +111,8 @@ def _scale(nodes: list[dict], k: int) -> int:
         return _scale(nodes, nd["l"]) + _scale(nodes, nd["r"])
     if op == "bin":
         return max(_scale(nodes, nd["l"]), _scale(nodes, nd["r"]))
+    if op == "ite":
+        return max(_scale(nodes, nd["t"]), _scale(nodes, nd["e"]))
     if op == "in":
         return max(_scale(nodes, i) for i in [nd["l"], *nd["items"]])
     return 0
@@ -198,6 +200,8 @@ def _expr_functions(nodes: list[dict], prefix: str = "x") -> list[str]:
             body, arg = f"req_val({_lit(node['path'])})", "_"
         elif op == "not":
             body, arg = f"not3(truth({x(node['x'])}))", "p"
+        elif op == "ite":
+            body, arg = f"ite3(truth({x(node['c'])}), {x(node['t'])}, {x(node['e'])})", "p"
         elif op in ("and", "or"):
             body, arg = f"{op}3(truth({x(node['l'])}), truth({x(node['r'])}))", "p"
         elif op == "bin":

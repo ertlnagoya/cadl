@@ -61,6 +61,8 @@ uint8 constant OP_UNTIL = 12;
 // an operator of a content decided per observation (General): its value
 // is read from EvalData.gw
 uint8 constant OP_GVAL = 13;
+// if a then b else items[0]
+uint8 constant OP_ITE = 14;
 // the index of an actor reference
 uint8 constant I_NONE = 0;
 uint8 constant I_LIT = 1;
@@ -492,6 +494,12 @@ library CadlNormsEval {
         if (op == OP_BIN) return CadlNormsValues.binop(nd.bop, ev(data, nd.a, p, n), ev(data, nd.b, p, n));
         if (op == OP_IN) return inList(data, nd, p, n);
         if (op == OP_GVAL) return codeVal(gget(data, data.gtag[id], p));
+        if (op == OP_ITE) {
+            // no value while the condition has none (F.5)
+            Val memory c = truth(ev(data, nd.a, p, n));
+            if (c.k != K_B) return c;
+            return ev(data, c.n == 1 ? nd.b : nd.items[0], p, n);
+        }
         if (op == OP_WITHIN || op == OP_THROUGHOUT) return temporal(data, id, nd, p, n);
         return untilOp(data, id, nd, p, n);
     }
@@ -1838,13 +1846,17 @@ uint8 constant T_PREDICATE = 3;
 uint8 constant T_ERROR = 4;
 
 struct Pat { string name; uint8 ik; string idx; bool hasRange; int256 lo; int256 hi; }
-struct Term { uint8 kind; string text; uint256 root; Pat sender; Pat receiver; string msgName; bool hasArgs; uint256[] args; }
+struct Term { uint8 kind; string text; uint256 root; Pat sender; Pat receiver; string msgName; bool hasArgs; uint256[] args; string[] argNames; }
 struct NormDef {
-    string id; uint8 kind; int256 trigger; int256 until; int256 content;
+    // hasLimit: `limit:` (F.5, item 9), next to kind so that the judge
+    // loop reads it from a slot it reads anyway
+    string id; uint8 kind; bool hasLimit; int256 trigger; int256 until; int256 content;
     bool hasDeadline; int256 deadline; bool target; bool hasBearer; Pat bearer;
     string severity; bool hasSanction; string sanction; int256 reparation;
     bool hasReparationId; string reparationId; bool hasTransition; string transition;
     uint256[] activate; uint256[] suspend; uint256[] resume; uint256[] discharge;
+    // the number of occurrences of the content that `limit:` allows
+    uint256 limit;
     // effects.for: the period of the suspensions this power makes
     // (seconds * SCALE), when hasSuspendFor
     bool hasSuspendFor; int256 suspendFor;
@@ -1858,6 +1870,7 @@ struct ActorDecl { bool declared; bool isIndexed; bool hasLo; int256 lo; bool ha
 struct NormRec {
     uint8 state; uint8 verdict; bool hasAt; int256 activatedAt; int256 act; bool hasSince;
     int256 since; int256 before; uint256 from;
+    uint256 count;      // occurrences of the content of a norm with `limit:`
     // the end of the period of a suspension (effects.for), when hasRu
     bool hasRu; int256 ru;
 }
@@ -2099,6 +2112,56 @@ library CadlNormsActs {
         return string.concat(x.from, " -> ", x.to, " : ", x.name);
     }
 
+    /// The number of occurrences of a content that is an event (one per
+    /// creation) or a message (one per message) at observation n.
+    function occurrences(Monitor storage m, uint256 j, uint256 n, Msg[] calldata msgs, Ev[] memory created) public returns (uint256 c) {
+        Term storage term = m.terms[j];
+        if (term.kind == T_EVENT) {
+            bytes32 h = keccak256(bytes(term.text));
+            for (uint256 e = 0; e < created.length; e++) if (keccak256(bytes(created[e].name)) == h) c++;
+        } else if (term.kind == T_MESSAGE) {
+            for (uint256 k = 0; k < msgs.length; k++) if (msgMatches(m, term, msgs[k], n)) c++;
+        }
+    }
+
+    /// Step 4 for a norm in force with `limit:`, a permission with a
+    /// deadline, or a norm with `until:` at observation n: first the
+    /// content of an active norm with `limit:`, then the deadline of an
+    /// active permission (it lapses when the deadline has passed, F.5,
+    /// item 4), then the `until:`. True when the norm is violated. In the library, so that
+    /// the runtime code of a monitor with versions and regimes stays
+    /// within EIP-170.
+    function judgeRest(Monitor storage m, uint256 i, uint256 n, int256 t, Msg[] calldata msgs, Ev[] memory created) public returns (bool v) {
+        NormDef storage d = m.normDefs[i];
+        if (m.recs[i].state == ACTIVE && d.hasLimit) v = judgeLimit(m, i, n, t, msgs, created);
+        if (m.recs[i].state == ACTIVE && d.kind == PERMISSION && d.hasDeadline
+            && elapsed(m, i, t) > d.deadline) setSt(m, i, DISCHARGED, n, t);
+        uint8 st = m.recs[i].state;
+        if ((st == ACTIVE || st == SUSPENDED) && d.until >= 0 && occurs(m, uint256(d.until), n, msgs, created)) {
+            setSt(m, i, DISCHARGED, n, t);
+        }
+    }
+
+    /// An active norm with `limit:` at observation n (F.5, item 9): each
+    /// occurrence of the content in the window counts. A prohibition is
+    /// violated by an occurrence beyond the limit and fulfilled when its
+    /// window closes; a permission is discharged when the limit is
+    /// reached. True when the norm is violated.
+    function judgeLimit(Monitor storage m, uint256 i, uint256 n, int256 t, Msg[] calldata msgs, Ev[] memory created) internal returns (bool) {
+        NormDef storage d = m.normDefs[i];
+        bool open = !d.hasDeadline || elapsed(m, i, t) <= d.deadline;
+        uint256 add = open ? occurrences(m, uint256(d.content), n, msgs, created) : 0;
+        uint256 total = m.recs[i].count + add;
+        m.recs[i].count = total;
+        if (d.kind == PROHIBITION) {
+            if (add > 0 && total > d.limit) { setSt(m, i, VIOLATED, n, t); return true; }
+            if (!open) setSt(m, i, FULFILLED, n, t);
+        } else if (total >= d.limit) {
+            setSt(m, i, DISCHARGED, n, t);
+        }
+        return false;
+    }
+
     function occurs(Monitor storage m, uint256 j, uint256 n, Msg[] calldata msgs, Ev[] memory created) public returns (bool) {
         Term storage term = m.terms[j];
         if (term.kind == T_EVENT) {
@@ -2222,8 +2285,29 @@ library CadlNormsActs {
         if (keccak256(bytes(x.name)) != keccak256(bytes(term.msgName))) return false;
         if (!actorMatches(m, term.sender, x.from) || !actorMatches(m, term.receiver, x.to)) return false;
         if (!term.hasArgs) return true;
+        if (term.argNames.length > 0) {
+            // named arguments (F.3): the message has each of them, by name,
+            // with an equal value; it may have others
+            for (uint256 a = 0; a < term.args.length; a++) {
+                bytes32 h = keccak256(bytes(term.argNames[a]));
+                bool found;
+                uint256 b;
+                for (b = 0; b < x.args.length; b++) {
+                    if (bytes(x.args[b].name).length > 0 && keccak256(bytes(x.args[b].name)) == h) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) return false;
+                Val memory w = CadlNormsEval.evaluate(m.data, term.args[a], n, n);
+                if (!eqRaw(w, x.args[b])) return false;
+            }
+            return true;
+        }
+        // positional arguments: a message with named ones does not match
         if (term.args.length != x.args.length) return false;
         for (uint256 a = 0; a < term.args.length; a++) {
+            if (bytes(x.args[a].name).length > 0) return false;
             Val memory w = CadlNormsEval.evaluate(m.data, term.args[a], n, n);
             if (!eqRaw(w, x.args[a])) return false;
         }
@@ -2479,14 +2563,14 @@ abstract contract CadlNormsMonitorBase {
         return true;
     }
 
-    /// The earliest deadline of an active obligation or prohibition
-    /// (seconds * SCALE); has is false when there is none.
+    /// The earliest deadline of an active obligation, prohibition or
+    /// permission (seconds * SCALE); has is false when there is none.
     function nextDeadline() external view returns (bool has, int256 due) {
         if (m.ended || m.observations == 0) return (false, 0);
         for (uint256 i = 0; i < m.normDefs.length; i++) {
             NormDef storage d = m.normDefs[i];
             NormRec storage r = m.recs[i];
-            if (!d.hasDeadline || r.state != ACTIVE || (d.kind != OBLIGATION && d.kind != PROHIBITION)) continue;
+            if (!d.hasDeadline || r.state != ACTIVE || d.kind == POWER) continue;
             int256 el = elapsed(m, i, m.lastT);
             if (el > d.deadline) continue;
             int256 at_ = m.lastT + d.deadline - el;
@@ -2545,13 +2629,11 @@ abstract contract CadlNormsMonitorBase {
         for (uint256 i = 0; i < m.normDefs.length; i++) {
             NormDef storage d = m.normDefs[i];
             if (n < m.recs[i].from) continue;
-            if (m.recs[i].state == ACTIVE && (d.kind == OBLIGATION || d.kind == PROHIBITION)
+            if (m.recs[i].state == ACTIVE && !d.hasLimit && (d.kind == OBLIGATION || d.kind == PROHIBITION)
                 && judgeNorm(i, n, t, msgs, created)) buf[c++] = i;
             uint8 st = m.recs[i].state;
-            if ((st == ACTIVE || st == SUSPENDED) && d.until >= 0
-                && CadlNormsActs.occurs(m, uint256(d.until), n, msgs, created)) {
-                setSt(m, i, DISCHARGED, n, t);
-            }
+            if ((st == ACTIVE || st == SUSPENDED) && (d.until >= 0 || d.hasLimit || (d.kind == PERMISSION && d.hasDeadline))
+                && CadlNormsActs.judgeRest(m, i, n, t, msgs, created)) buf[c++] = i;
         }
         violated = new uint256[](c);
         for (uint256 i = 0; i < c; i++) violated[i] = buf[i];

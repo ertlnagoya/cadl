@@ -434,8 +434,8 @@ def _dnf(expr, negated: bool, ctx: RegoContext):
 
 def _untranslated(expr) -> bool:
     import dataclasses
-    from ...ast_nodes import BinaryOp, Comprehension, QuantifiedExpr
-    if isinstance(expr, (QuantifiedExpr, Comprehension)):
+    from ...ast_nodes import BinaryOp, Comprehension, Conditional, QuantifiedExpr
+    if isinstance(expr, (QuantifiedExpr, Comprehension, Conditional)):
         return True
     if isinstance(expr, BinaryOp) and expr.op not in _REGO_OPERATORS:
         return True                     # IN of a monitor rule, for example

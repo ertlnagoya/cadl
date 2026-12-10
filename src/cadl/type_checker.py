@@ -36,6 +36,7 @@ from .ast_nodes import (
     BinaryOp,
     Comprehension,
     ComputeStep,
+    Conditional,
     ConditionalStep,
     ContractDef,
     DurationLiteral,
@@ -109,6 +110,19 @@ class TypeCheckResult:
 
     def add_info(self, message: str, loc: SourceLocation | None = None) -> None:
         self.infos.append(TypeError(message=message, loc=loc, severity="info"))
+
+
+def _content_kind(contract: ContractDef, norm) -> str:
+    """The kind of the content of a norm as F.3 reads it: "event",
+    "message" or "predicate"."""
+    from .norms_eval import _IDENTIFIER_RE, _MESSAGE_EVENT_RE
+    text = (norm.content or "").strip()
+    events = {r.creates for r in contract.counts_as if r.creates}
+    if text in events and _IDENTIFIER_RE.fullmatch(text):
+        return "event"
+    if "->" in text and _MESSAGE_EVENT_RE.match(text):
+        return "message"
+    return "predicate"
 
 
 def _trigger_is_content(contract: ContractDef, norm, actors: dict | None = None) -> bool:
@@ -187,6 +201,8 @@ def _message_args(text: str):
     try:
         from .parser import parse_expr
         call = parse_expr(raw.strip())
+        if isinstance(call, FunctionCall) and call.kwargs:
+            raise ValueError            # named arguments: compared as text
         if isinstance(call, FunctionCall):
             vals = []
             for a in call.args:
@@ -923,7 +939,8 @@ class TypeChecker:
                 f"occurs (N-16): {message}", loc,
             )
         else:
-            for arg in getattr(msg, "args", None) or []:
+            for arg in list(getattr(msg, "args", None) or []) + list(
+                    (getattr(msg, "kwargs", None) or {}).values()):
                 reason = _Evaluator.unsupported(arg, False, None, self._declared_actors())
                 if reason:
                     self.result.add_error(
@@ -1070,8 +1087,9 @@ class TypeChecker:
                         f"the contract (N-3)", norm.loc,
                     )
 
-            # N-4: a deadline is a duration, and deadline and on_violation
-            # belong to obligations and prohibitions.
+            # N-4: a deadline is a duration; a deadline belongs to obligations,
+            # prohibitions and permissions, on_violation to obligations and
+            # prohibitions.
             if norm.invalid_deadline is not None:
                 self.result.add_error(
                     f"The {where} has deadline '{norm.invalid_deadline}', which is "
@@ -1079,7 +1097,8 @@ class TypeChecker:
                     norm.loc,
                 )
             if kind in ("permission", "power"):
-                if norm.deadline_ms is not None or norm.invalid_deadline is not None:
+                if kind == "power" and (norm.deadline_ms is not None
+                                        or norm.invalid_deadline is not None):
                     self.result.add_error(
                         f"The {where} is a {kind} and cannot have a deadline (N-4)",
                         norm.loc,
@@ -1089,6 +1108,21 @@ class TypeChecker:
                         f"The {where} is a {kind} and cannot have on_violation (N-4)",
                         norm.loc,
                     )
+
+            # N-20: `limit:` is an integer of at least 1, of a permission or
+            # a prohibition whose content is a message or institutional event.
+            if norm.invalid_limit is not None:
+                self.result.add_error(
+                    f"The {where} has limit '{norm.invalid_limit}', which is not an "
+                    f"integer of at least 1 (N-20)", norm.loc)
+            elif norm.limit is not None:
+                if kind not in ("permission", "prohibition"):
+                    self.result.add_error(
+                        f"The {where} is a {kind} and cannot have a limit (N-20)", norm.loc)
+                elif _content_kind(contract, norm) == "predicate":
+                    self.result.add_error(
+                        f"The {where} has a limit, so its content must be a message "
+                        f"event or an institutional event, not a predicate (N-20)", norm.loc)
 
             # N-5: effects belong to powers; a power has at least one.
             if norm.effects is not None and kind in NORM_KINDS and kind != "power":
@@ -1272,12 +1306,15 @@ class TypeChecker:
                 path.append(nxt)
                 cur = nxt
 
-        # N-12: a permission and a prohibition of the same bearer and content.
+        # N-12: a permission and a prohibition of the same bearer and content
+        # (not one with limit:, which counts the acts the permission allows).
         for perm in contract.norms:
             if perm.kind != "permission":
                 continue
             for proh in contract.norms:
-                if (proh.kind == "prohibition" and perm.bearer == proh.bearer
+                # a prohibition with limit: bounds the permission on purpose
+                if (proh.kind == "prohibition" and proh.limit is None
+                        and perm.bearer == proh.bearer
                         and perm.content.strip() == proh.content.strip()):
                     self.result.add_warning(
                         f"The permission '{perm.id}' and the prohibition "
@@ -1295,7 +1332,8 @@ class TypeChecker:
                     and isinstance(idx.end, int):
                 bounds[a.id.name] = (idx.start, idx.end)
         for proh in contract.norms:
-            if proh.kind == "prohibition" and _trigger_is_content(contract, proh, bounds):
+            if (proh.kind == "prohibition" and proh.limit is None
+                    and _trigger_is_content(contract, proh, bounds)):
                 self.result.add_warning(
                     f"The trigger: of the prohibition '{proh.id}' of {ctx} is also an "
                     f"occurrence of its content:, so the prohibition is violated at the "
@@ -1685,7 +1723,7 @@ class TypeChecker:
         """G-4 to G-19 for one contract."""
         from .agents import (
             ENFORCEMENT_DEFAULTS, ENFORCEMENT_POINTS, HOLD_EVENTS,
-            norm_message, parse_message_event, parse_ref, ref_text,
+            ignored_args, message_arg_items, norm_message, parse_message_event, parse_ref, ref_text,
         )
         enf = contract.enforcement
         enforced = enf is not None
@@ -1758,12 +1796,31 @@ class TypeChecker:
                             f"sender must be textually equal to its bearer "
                             f"'{norm.bearer}' (G-6)", norm.loc,
                         )
-                    # G-14 (b)
-                    if msg.has_args:
+                    # G-14 (b): arguments that the boundary cannot compare
+                    ignored = ignored_args(msg.text) if msg.has_args else []
+                    if ignored:
                         self.result.add_warning(
                             f"The message event content of the {where} has "
-                            f"arguments, which are not considered at the boundary "
-                            f"(G-14)", norm.loc,
+                            f"the argument{'s' if len(ignored) > 1 else ''} "
+                            f"{', '.join(ignored)}, which "
+                            f"{'are' if len(ignored) > 1 else 'is'} not considered at the "
+                            f"boundary: only a literal or a name that the contract "
+                            f"instance binds is compared (G-14)", norm.loc,
+                        )
+                    # G-14 (c): a name of the arguments that no party binds
+                    spec = message_arg_items(msg.text) if msg.has_args else None
+                    party_vars = {p.index for p in contract.parties if isinstance(p.index, str) and p.index != "*"}
+                    names = sorted({it["var"] for _k, it in (spec or {}).get("items", [])
+                                    if "var" in it} - party_vars)
+                    if names:
+                        self.result.add_warning(
+                            f"The message event content of the {where} compares the "
+                            f"argument{'s' if len(names) > 1 else ''} {', '.join(names)} "
+                            f"with the binding{'s' if len(names) > 1 else ''} of the "
+                            f"contract instance, which no party binds; at the boundary a "
+                            f"contract instance that does not bind "
+                            f"{'them' if len(names) > 1 else 'it'} matches unknown, "
+                            f"resolved fail-closed (G-14)", norm.loc,
                         )
             # G-9: the names of the hold events are reserved.
             if enforced and norm.id in HOLD_EVENTS:
@@ -2317,6 +2374,9 @@ class TypeChecker:
             self._check_actor_ref_in_expr(expr.right, context, bound)
         elif isinstance(expr, UnaryOp):
             self._check_actor_ref_in_expr(expr.operand, context, bound)
+        elif isinstance(expr, Conditional):
+            for x in (expr.cond, expr.then, expr.else_):
+                self._check_actor_ref_in_expr(x, context, bound)
         elif isinstance(expr, QuantifiedExpr):
             self._check_actor_ref_in_expr(expr.domain, context, bound)
             self._check_actor_ref_in_expr(

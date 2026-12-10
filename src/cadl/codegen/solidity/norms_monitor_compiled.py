@@ -364,7 +364,7 @@ def _term_fn(md: dict, j: int) -> str:
                            "        for (uint256 e = 0; e < created.length; e++)"
                            " if (keccak256(bytes(created[e].name)) == h) return true;\n",
                            "        return false;\n    }\n"]))
-    _k, _t, _root, sender, receiver, msg, has_args, args = term
+    _k, _t, _root, sender, receiver, msg, has_args, args = term[:8]
     out = [f"    function t{j}(EvalData storage data, uint256 n, Msg[] calldata msgs, Ev[] memory created)"
            " private view returns (bool) {",
            "        created;",
