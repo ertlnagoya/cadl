@@ -44,6 +44,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `cadl norms-check`: a comparison of a sum (or other `+`, `-`, `*`,
+  `/`) of several quantities is now settled as U as soon as one of them
+  is added with a value that is not a number (F.5). Before, the
+  elimination of F.12 kept the patterns of the other quantities until all
+  of them were added, and refused a sum of three quantities next to a few
+  conditions at the default limit. The vectors found are the same.
 - Solidity target: the per-contract skeletons referred to undeclared
   `actors_<x>.<attr>`, `state.<x>` and functions, and did not compile.
   The values are now `stateUint["..."]` and `stateBool["..."]`, keyed
