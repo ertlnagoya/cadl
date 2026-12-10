@@ -36,6 +36,7 @@ from .ast_nodes import (
     BinaryOp,
     Comprehension,
     ComputeStep,
+    Conditional,
     ConditionalStep,
     ContractDef,
     DurationLiteral,
@@ -2339,6 +2340,9 @@ class TypeChecker:
             self._check_actor_ref_in_expr(expr.right, context, bound)
         elif isinstance(expr, UnaryOp):
             self._check_actor_ref_in_expr(expr.operand, context, bound)
+        elif isinstance(expr, Conditional):
+            for x in (expr.cond, expr.then, expr.else_):
+                self._check_actor_ref_in_expr(x, context, bound)
         elif isinstance(expr, QuantifiedExpr):
             self._check_actor_ref_in_expr(expr.domain, context, bound)
             self._check_actor_ref_in_expr(

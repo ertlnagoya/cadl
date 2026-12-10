@@ -14,6 +14,12 @@ start: predicate_expr
 // unambiguous.
 ?predicate_expr: or_open
                | or_expr
+               | conditional
+
+// A conditional expression has the lowest precedence; the else branch
+// extends as far as possible, so an operand of an operator is written
+// in parentheses: x * (if c then 1 else 0).
+conditional: _IF predicate_expr _THEN predicate_expr _ELSE predicate_expr
 
 ?or_expr: and_expr (_OR and_expr)+      -> or_expr
         | and_expr
@@ -97,6 +103,9 @@ _OR: /OR(?![A-Za-z0-9_])/
 _NOT: /NOT(?![A-Za-z0-9_])/
 _IN: /in(?![A-Za-z0-9_])/
 _FOR: /for(?![A-Za-z0-9_])/
+_IF: /if(?![A-Za-z0-9_])/
+_THEN: /then(?![A-Za-z0-9_])/
+_ELSE: /else(?![A-Za-z0-9_])/
 DURATION_LIT: /\d+(ms|s|min|h|d)/
 STRING: /\"[^\"]*\"/
 
@@ -105,6 +114,6 @@ STRING: /\"[^\"]*\"/
 %import common.WS
 // Reserved keywords (spec A.11, E.3) are not identifiers, so "NOT (a)" is
 // never read as a call. "for all" is matched as a phrase by QUANTIFIER.
-IDENTIFIER: /(?!(?:AND|OR|NOT|IN|true|false|in|exists)\b)[a-zA-Z_][a-zA-Z0-9_]*/
+IDENTIFIER: /(?!(?:AND|OR|NOT|IN|true|false|in|exists|if|then|else)\b)[a-zA-Z_][a-zA-Z0-9_]*/
 
 %ignore WS

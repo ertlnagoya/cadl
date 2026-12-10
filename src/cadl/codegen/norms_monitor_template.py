@@ -404,6 +404,8 @@ class NormsMonitor:
             parts = [expr.left, expr.right]
         elif isinstance(expr, UnaryOp):
             parts = [expr.operand]
+        elif isinstance(expr, Conditional):
+            parts = [expr.cond, expr.then, expr.else_]
         elif isinstance(expr, QuantifiedExpr):
             parts = [expr.predicate]
         spans = [cls._span(eng, p) for p in parts] or [(0, 0)]

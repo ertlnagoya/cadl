@@ -62,6 +62,7 @@ from .ast_nodes import (
     BinaryOp,
     BoolLiteral,
     Comprehension,
+    Conditional,
     ContractDef,
     DurationLiteral,
     FloatLiteral,
@@ -441,6 +442,8 @@ def _uses_variable(index: Any, bound: dict) -> bool:
         return _uses_variable(index.left, bound) or _uses_variable(index.right, bound)
     if isinstance(index, UnaryOp):
         return _uses_variable(index.operand, bound)
+    if isinstance(index, Conditional):
+        return any(_uses_variable(x, bound) for x in (index.cond, index.then, index.else_))
     return False
 
 
@@ -497,6 +500,17 @@ _MONOTONE_AGGREGATES = ("count", "min", "max")
 _FLIPPED = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!="}
 
 
+def _literal_kind(node: Any) -> str | None:
+    """"number", "truth value" or "text" for a literal, else None."""
+    if isinstance(node, BoolLiteral):
+        return "truth value"
+    if isinstance(node, (IntLiteral, FloatLiteral, DurationLiteral)):
+        return "number"
+    if isinstance(node, StringLiteral):
+        return "text"
+    return None
+
+
 def _has_binder(node: Any) -> bool:
     """Whether `node` contains a quantifier or a comprehension."""
     if isinstance(node, (QuantifiedExpr, Comprehension)):
@@ -508,6 +522,8 @@ def _has_binder(node: Any) -> bool:
         return _has_binder(node.obj)
     if isinstance(node, UnaryOp):
         return _has_binder(node.operand)
+    if isinstance(node, Conditional):
+        return any(_has_binder(x) for x in (node.cond, node.then, node.else_))
     if isinstance(node, BinaryOp):
         return _has_binder(node.left) or _has_binder(node.right)
     if isinstance(node, FunctionCall):
@@ -599,6 +615,9 @@ def _wildcards(node: Any, out: list, nested_aggregates: bool) -> None:
         _wildcards(node.obj, out, nested_aggregates)
     elif isinstance(node, UnaryOp):
         _wildcards(node.operand, out, nested_aggregates)
+    elif isinstance(node, Conditional):
+        for x in (node.cond, node.then, node.else_):
+            _wildcards(x, out, nested_aggregates)
     elif isinstance(node, BinaryOp):
         _wildcards(node.left, out, nested_aggregates)
         _wildcards(node.right, out, nested_aggregates)
@@ -633,6 +652,8 @@ def _substitute(node: Any, names: dict, nested_aggregates: bool) -> Any:
         return replace(node, operand=sub(node.operand))
     if isinstance(node, BinaryOp):
         return replace(node, left=sub(node.left), right=sub(node.right))
+    if isinstance(node, Conditional):
+        return replace(node, cond=sub(node.cond), then=sub(node.then), else_=sub(node.else_))
     if isinstance(node, QuantifiedExpr):
         return replace(node, predicate=sub(node.predicate))
     if isinstance(node, Comprehension):
@@ -658,6 +679,8 @@ def _compared_with_itself(node: Any, key: tuple) -> bool:
         return _compared_with_itself(node.left, key) or _compared_with_itself(node.right, key)
     if isinstance(node, UnaryOp):
         return _compared_with_itself(node.operand, key)
+    if isinstance(node, Conditional):
+        return any(_compared_with_itself(x, key) for x in (node.cond, node.then, node.else_))
     if isinstance(node, QuantifiedExpr):
         return _compared_with_itself(node.predicate, key)
     if isinstance(node, FunctionCall) and node.name not in AGGREGATES:
@@ -697,6 +720,9 @@ class _Desugar:
         if isinstance(node, BinaryOp):
             return replace(node, left=self.aggregates(node.left),
                            right=self.aggregates(node.right))
+        if isinstance(node, Conditional):
+            return replace(node, cond=self.aggregates(node.cond),
+                           then=self.aggregates(node.then), else_=self.aggregates(node.else_))
         if isinstance(node, QuantifiedExpr):
             return replace(node, predicate=self.aggregates(node.predicate))
         if isinstance(node, Comprehension):
@@ -783,6 +809,14 @@ class _Desugar:
         if isinstance(node, QuantifiedExpr):
             body, keys = self.walk(node.predicate, True, negated)
             return replace(node, predicate=body), keys
+        if isinstance(node, Conditional):
+            # the condition is a predicate of its own; the branches are
+            # predicates when the conditional is, values otherwise (their
+            # references are then bound at the enclosing comparison)
+            cond, kc = self.walk(node.cond, True, negated)
+            then, kt = self.walk(node.then, pred, negated)
+            else_, ke = self.walk(node.else_, pred, negated)
+            return replace(node, cond=cond, then=then, else_=else_), kc | kt | ke
         if isinstance(node, FunctionCall) and node.name in TEMPORAL_OPERATORS:
             args, keys = [], set()
             outer, self.temporal = self.temporal, node.name
@@ -842,6 +876,8 @@ def _has_wildcard(node: Any) -> bool:
         return _has_wildcard(node.obj)
     if isinstance(node, UnaryOp):
         return _has_wildcard(node.operand)
+    if isinstance(node, Conditional):
+        return any(_has_wildcard(x) for x in (node.cond, node.then, node.else_))
     if isinstance(node, BinaryOp):
         return _has_wildcard(node.left) or _has_wildcard(node.right)
     if isinstance(node, QuantifiedExpr):
@@ -1100,6 +1136,18 @@ class _Evaluator:
             return _Evaluator.unsupported(obj, False, bound, actors)
         if isinstance(expr, UnaryOp):
             return _Evaluator.unsupported(expr.operand, temporal, bound, actors)
+        if isinstance(expr, Conditional):
+            kinds = {_literal_kind(x) for x in (expr.then, expr.else_)} - {None}
+            if len(kinds) > 1:
+                return (f"the branches of a conditional are a {' and a '.join(sorted(kinds))}; "
+                        f"they must have the same type (A.10)")
+            # no temporal operator inside: its value would be decided later
+            # than the observation (F.4)
+            for x in (expr.cond, expr.then, expr.else_):
+                r = _Evaluator.unsupported(x, False, bound, actors)
+                if r:
+                    return r
+            return None
         if isinstance(expr, BinaryOp):
             if expr.op in ("+", "-", "*", "/") and any(
                     isinstance(x, (StringLiteral, BoolLiteral)) for x in (expr.left, expr.right)):
@@ -1271,6 +1319,11 @@ class _Evaluator:
         if isinstance(expr, UnaryOp):
             v = self.truth(self.value(expr.operand, k, n), expr.operand)
             return v if isinstance(v, _Marker) else (not v)
+        if isinstance(expr, Conditional):
+            c = self.truth(self.value(expr.cond, k, n), expr.cond)
+            if isinstance(c, _Marker):
+                return c
+            return self.value(expr.then if c else expr.else_, k, n)
         if isinstance(expr, BinaryOp):
             return self._binary(expr, k, n)
         if isinstance(expr, QuantifiedExpr):
@@ -1517,6 +1570,8 @@ class _Evaluator:
             return self._uses_scope(node.obj)
         if isinstance(node, UnaryOp):
             return self._uses_scope(node.operand)
+        if isinstance(node, Conditional):
+            return any(self._uses_scope(x) for x in (node.cond, node.then, node.else_))
         if isinstance(node, BinaryOp):
             return self._uses_scope(node.left) or self._uses_scope(node.right)
         if isinstance(node, FunctionCall):

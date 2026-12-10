@@ -61,7 +61,7 @@ _NODE_CLASSES = (
     "Identifier", "IntLiteral", "FloatLiteral", "BoolLiteral", "StringLiteral",
     "DurationLiteral", "DistLiteral", "ListLiteral", "RangeExpr", "ActorRef",
     "MemberAccess", "FunctionCall", "BinaryOp", "UnaryOp", "QuantifiedExpr",
-    "Comprehension", "LifecycleSpec", "NormViolationSpec", "PowerEffects",
+    "Conditional", "Comprehension", "LifecycleSpec", "NormViolationSpec", "PowerEffects",
     "DenialRecovery", "NormDef", "CountsAsDef", "ContractDef",
 )
 # Copied from cadl/norms.py, with the module-level names they use.
