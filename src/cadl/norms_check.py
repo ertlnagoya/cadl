@@ -567,6 +567,12 @@ class NormInfo:
         return self.kind in ("obligation", "prohibition")
 
     @property
+    def timed(self) -> bool:
+        """A deadline counts for it: a permission lapses at its deadline
+        (F.5, item 4)."""
+        return self.kind in ("obligation", "prohibition", "permission")
+
+    @property
     def stem(self) -> str:
         index = self.slot if self.slot >= 0 else self.index
         return f"{self.px}{index}_{re.sub(r'[^A-Za-z0-9_]', '_', self.id)}"
@@ -2481,7 +2487,7 @@ class Environment:
         out = []
         for tr in self.trs:
             for n in tr.model_norms():
-                if n.judged and n.deadline_ms is not None:
+                if n.timed and n.deadline_ms is not None:
                     out.append(n.deadline_ms)
                 if n.content is not None and n.content.kind == "temporal":
                     out.append(n.content.window_ms)
@@ -2511,7 +2517,7 @@ class Environment:
         defaults = []
         for tr in self.trs:
             for n in tr.model_norms():
-                if n.judged and n.deadline_ms is not None:
+                if n.timed and n.deadline_ms is not None:
                     n.deadline = n.deadline_ms // step_ms
                 if n.content is not None and n.content.kind == "temporal":
                     n.content.window = n.content.window_ms // step_ms
@@ -2525,6 +2531,8 @@ class Environment:
                 if n.judged:
                     d += (n.deadline or 0) + (n.content.window if n.content.kind == "temporal"
                                               else 0) + 2
+                elif n.kind == "permission" and n.deadline is not None:
+                    d += n.deadline + 2
                 # a suspension with a period: the norm may wait that long
                 d += n.suspend_for or 0
             defaults.append(d)
@@ -4639,7 +4647,7 @@ class NormsModel:
                     self._add(f"jn_{n0.stem}", None, None, False,
                               f"{n0.uid} was activated at the last observation")
                 dls = [n.deadline for n in defs if n.deadline is not None]
-                if judged and dls:
+                if n0.timed and dls:
                     self.el_cap[nid] = max(dls)
                     self._add(f"el_{n0.stem}", 0, max(dls) + 1, 0,
                               f"active steps of {n0.uid} (saturated)")
@@ -4683,7 +4691,7 @@ class NormsModel:
         if n.judged:
             self._add(f"jn_{n.stem}", None, None, False,
                       f"{n.uid} was activated at the last observation")
-        if n.judged and n.deadline is not None:
+        if n.timed and n.deadline is not None:
             self._add(f"el_{n.stem}", 0, n.deadline + 1, 0,
                       f"active steps of {n.uid} (saturated)")
         if n.judged and n.content.kind == "temporal":
@@ -4859,7 +4867,7 @@ class NormsModel:
         el = {}
         for n in slot_norms:
             cap = self.el_cap.get(n.id) if self.versioned else (
-                n.deadline if n.judged else None)
+                n.deadline if n.timed else None)
             if cap is not None:
                 e = ir.V(f"el_{n.stem}")
                 el[n.id] = ir.ITE(ir.AND(ir.EQ(S[n.id], ACTIVE), ir.LE(e, cap)),
@@ -5026,6 +5034,10 @@ class NormsModel:
                 else:
                     s = ir.ITE(hit, viol_code, ir.ITE(fail, ir.C(FULFILLED), s))
                     newviol[n.id] = hit
+            elif n.kind == "permission" and n.deadline is not None and n.id in el:
+                # a permission lapses when its deadline has passed (F.5, item 4)
+                lapsed = ir.AND(ir.EQ(s, ACTIVE), ir.NOT(ir.LE(el[n.id], n.deadline)))
+                s = ir.ITE(lapsed, ir.C(DISCHARGED), s)
             if n.until is not None:
                 s = ir.ITE(ir.AND(occurs(n.until), ir.IN(s, IN_FORCE)), ir.C(DISCHARGED), s)
             S[n.id] = s
@@ -5147,6 +5159,10 @@ class NormsModel:
                     late = ir.AND(inforce, ir.NOT(ir.LE(el[o.id], nd.deadline)),
                                   ir.NOT(pending))
                     forced = ir.ITE(late, ir.C(FULFILLED), st)
+                elif nd.kind == "permission" and nd.deadline is not None and o.id in el:
+                    # the permission has lapsed, also a suspended one
+                    late = ir.AND(inforce, ir.NOT(ir.LE(el[o.id], nd.deadline)))
+                    forced = ir.ITE(late, ir.C(DISCHARGED), st)
             inactive_to = ir.C(ABSENT) if nd is None else ir.C(INACTIVE)
             S[o.id] = ir.ITE(ir.IN(st, FINAL), st,
                              ir.ITE(ir.EQ(st, INACTIVE), inactive_to, forced))
@@ -5163,7 +5179,7 @@ class NormsModel:
             ok = ir.AND(cond, ir.EQ(S[x.id], INACTIVE))
             S[x.id] = ir.ITE(ok, ir.C(ACTIVE), S[x.id])
             if x.id in el:
-                timed = x.kind in ("obligation", "prohibition")
+                timed = x.kind in ("obligation", "prohibition", "permission")
                 el[x.id] = ir.ITE(ok, elapsed if timed else ir.C(0), el[x.id])
         for x in new.model_norms():
             if x.trigger is None and x.id not in new.targets and x.id in added:

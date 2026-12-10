@@ -2244,7 +2244,8 @@ class _Engine:
                     changes.append(f"deadline changes from {_fmt_d(o.d.deadline_ms)} "
                                    f"to {_fmt_d(nd.deadline_ms)}")
                 elapsed = inst.elapsed(self._now(n))
-                late = (nd.kind in ("obligation", "prohibition") and inst.deadline is not None
+                late = (nd.kind in ("obligation", "prohibition", "permission")
+                        and inst.deadline is not None
                         and not inst.frozen and elapsed > inst.deadline)
                 # F.6: the window of a late instance has closed. Without a
                 # pending candidate it is decided now, before step 1, also
@@ -2262,6 +2263,11 @@ class _Engine:
                     self._set(inst, n, "violated", f"amendment: {why}", log=False)
                     self._amend_violated.append(inst)
                     effect(oid, "carry_over", state, "violated", why)
+                elif late and nd.kind == "permission":
+                    why = (f"the elapsed time of {_fmt_t(elapsed)}s exceeds the new deadline "
+                           f"of {_fmt_t(inst.deadline)}s; the permission has lapsed")
+                    self._set(inst, n, "discharged", f"amendment: {why}", log=False)
+                    effect(oid, "carry_over", state, "discharged", why)
                 elif late:
                     why = (f"the elapsed time of {_fmt_t(elapsed)}s exceeds the new deadline "
                            f"of {_fmt_t(inst.deadline)}s; the window has closed")
@@ -2292,7 +2298,7 @@ class _Engine:
                        f"'{target}' is {what}; nothing more happens")
             else:
                 effect(o.d.id, "transform", state, "discharged", f"transformed to {target}")
-                timed = x.d.kind in ("obligation", "prohibition")
+                timed = x.d.kind in ("obligation", "prohibition", "permission")
                 x.elapsed_before = elapsed if timed else 0
                 x.elapsed_start = x.elapsed_before
                 self._set(x, n, "active", f"amendment: transformed from {o.d.id}", log=False)
@@ -2575,6 +2581,14 @@ class _Engine:
                         self._set(norm, n, "fulfilled",
                                   f"window of {_fmt_t(norm.deadline)}s closed at "
                                   f"t={_fmt_t(due)} without the content")
+            elif (norm.state == "active" and kind == "permission" and norm.deadline is not None
+                    and norm.elapsed(t) > norm.deadline):
+                # a permission lapses when its deadline has passed (F.5, item 4)
+                due = norm.closed_at(t)
+                if due is None:
+                    due = t - (norm.elapsed(t) - norm.deadline)
+                self._set(norm, n, "discharged",
+                          f"deadline of {_fmt_t(norm.deadline)}s passed at t={_fmt_t(due)}")
             if (norm.state in ("active", "suspended") and norm.until is not None
                     and norm.until.occurs(n, created)):
                 self._set(norm, n, "discharged", f"until occurred: {norm.until.text}")
@@ -3093,6 +3107,15 @@ class _RegimeEngine(_Engine):
                         self._set(norm, n, "fulfilled",
                                   f"window of {_fmt_t(norm.deadline)}s closed at "
                                   f"t={_fmt_t(due)} without the content")
+            elif (norm.state == "active" and kind == "permission" and norm.deadline is not None
+                    and norm.elapsed(c) > norm.deadline):
+                # a permission lapses when its deadline has passed (F.5, item 4)
+                due = norm.closed_at(c)
+                if due is None:
+                    due = c - (norm.elapsed(c) - norm.deadline)
+                due = self._real(due, n)
+                self._set(norm, n, "discharged",
+                          f"deadline of {_fmt_t(norm.deadline)}s passed at t={_fmt_t(due)}")
             if (norm.state in ("active", "suspended") and norm.until is not None
                     and norm.until.occurs(n, created)):
                 self._set(norm, n, "discharged", f"until occurred: {norm.until.text}")

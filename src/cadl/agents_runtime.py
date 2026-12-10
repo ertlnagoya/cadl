@@ -845,13 +845,24 @@ class _BoundaryEngine(_Engine):
                        for f in dataclasses.fields(index) if f.name != "loc")
         return False
 
-    def in_force(self, nid: str):
-        """The in-force flag of G.5: True, False, or None for unknown."""
+    def clock_at(self, t: Any) -> Any:
+        """The clock on which deadlines are measured at time t of the trace,
+        t not earlier than the last observation."""
+        return t
+
+    def in_force(self, nid: str, t: Any = None):
+        """The in-force flag of G.5: True, False, or None for unknown. With
+        t, the time of the message: a permission whose deadline has passed
+        by then is not in force, even before the next observation ends it."""
         norm = self.by_id.get(nid)
         if norm is None:
             return False
         if norm.frozen:
             return None
+        if (t is not None and norm.d.kind == "permission" and norm.state == "active"
+                and norm.deadline is not None and self.obs
+                and norm.elapsed(self.clock_at(t)) > norm.deadline):
+            return False
         # Missing data: while the predicate that would bring a prohibition
         # into force, or end a permission, has no value, the enforcement
         # point cannot determine the flag. Nothing is latched: the state of
@@ -894,6 +905,12 @@ class _BoundaryRegimeEngine(_BoundaryEngine, _RegimeEngine):
 
     def _clock(self, n: int) -> Any:
         return self.obs[n].c
+
+    def clock_at(self, t: Any) -> Any:
+        # The contract is in force when a message is decided; the clock has
+        # run since the last observation unless that one was not in force.
+        o = self.obs[-1]
+        return o.c if o.out else o.c + (t - o.t)
 
     def _at(self, x: Any, n: int) -> Any:
         return self._real(x, n)
@@ -1522,17 +1539,17 @@ class AgentsRuntime:
     def _norm(c: dict, nid: str) -> dict | None:
         return next((n for n in c["norms"] if n["id"] == nid), None)
 
-    def _original_in_force(self, inst: _Instance, norm: dict) -> bool:
-        return True if norm["static"] else inst.engine.in_force(norm["id"]) is True
+    def _original_in_force(self, inst: _Instance, norm: dict, t: Any = None) -> bool:
+        return True if norm["static"] else inst.engine.in_force(norm["id"], t) is True
 
-    def _valid(self, inst: _Instance, c: dict, d: _Derived) -> bool:
+    def _valid(self, inst: _Instance, c: dict, d: _Derived, t: Any = None) -> bool:
         """G.7: the original is in force, the derived instance is active,
         the chain has at most `max_depth` links, and every actor after the
         first matches a reference in `to:`."""
         norm, deleg = self._norm(c, d.norm), c["delegations"].get(d.norm)
         if norm is None or deleg is None or d.state != "active":
             return False
-        if not self._original_in_force(inst, norm):
+        if not self._original_in_force(inst, norm, t):
             return False
         if len(d.chain) - 1 > deleg["max_depth"]:
             return False
@@ -1569,9 +1586,9 @@ class AgentsRuntime:
         label = f"{c['id']}.{nid}"
         chain = None
         if G.ref_match(self.policy, norm["bearer"], sender, inst.bindings) is True:
-            if self._original_in_force(inst, norm):
+            if self._original_in_force(inst, norm, t):
                 chain = [x]
-        elif x in active and self._valid(inst, c, active[x]):
+        elif x in active and self._valid(inst, c, active[x], t):
             chain = active[x].chain
         if chain is None:
             reason = "no_authority"                                 # condition 1
@@ -1618,7 +1635,7 @@ class AgentsRuntime:
                 in_force = {}
                 inst.engine.pending.clear()
                 for nid in c["non_static"]:
-                    flag = inst.engine.in_force(nid)
+                    flag = inst.engine.in_force(nid, t)
                     if flag is not None:           # a missing entry is unknown
                         in_force[nid] = flag
                 for nid, (key, text, names) in inst.engine.pending.items():
@@ -1641,7 +1658,7 @@ class AgentsRuntime:
                         self.warnings.append(warning)
                 derived = [{"norm": d.norm, "holder": d.holder, "chain": list(d.chain)}
                            for nid in c["delegations"]
-                           for d in inst.derived.get(nid, []) if self._valid(inst, c, d)]
+                           for d in inst.derived.get(nid, []) if self._valid(inst, c, d, t)]
                 instances.append({"contract": c["id"], "instance": inst.name,
                                   "bindings": dict(inst.bindings),
                                   "in_force": in_force, "derived": derived})
