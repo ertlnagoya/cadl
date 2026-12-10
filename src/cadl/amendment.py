@@ -71,7 +71,7 @@ _FROM_FORMS = ("period", "at", "version")
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ACTOR_TEXT_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(\[[^\[\]]*\])?")
 _RESERVED = frozenset({"AND", "OR", "NOT", "IN", "true", "false", "in", "exists"})
-_UNIT_MS = {"ms": 1, "s": 1000, "min": 60_000, "h": 3_600_000}
+_UNIT_MS = {"ms": 1, "s": 1000, "min": 60_000, "h": 3_600_000, "d": 86_400_000}
 
 # The sections of `sos:` whose change is not a change of the rules (a
 # warning of `amend-diff` when no parameter explains it); a change of any

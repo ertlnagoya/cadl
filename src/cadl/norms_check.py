@@ -112,7 +112,7 @@ def _generation_time() -> None:
             "a smaller --domain, a smaller --horizon or a coarser --step, or check a part "
             "of the norms with --norms")
 
-_UNIT_MS = {"ms": 1, "s": 1000, "min": 60000, "h": 3600000}
+_UNIT_MS = {"ms": 1, "s": 1000, "min": 60000, "h": 3600000, "d": 86400000}
 
 
 AGGREGATES = ("sum", "count", "min", "max", "avg")
@@ -900,7 +900,7 @@ def expr_text_short(expr: Any) -> str:
 
 
 def _parse_duration_ms(text: str) -> int:
-    m = re.fullmatch(r"\s*(\d+)\s*(ms|s|min|h)\s*", text)
+    m = re.fullmatch(r"\s*(\d+)\s*(ms|s|min|h|d)\s*", text)
     if not m:
         raise NormsCheckError(f"--step must be a duration such as 1s or 500ms, got {text!r}")
     ms = int(m.group(1)) * _UNIT_MS[m.group(2)]

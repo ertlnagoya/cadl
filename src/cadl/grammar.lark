@@ -97,7 +97,7 @@ _OR: /OR(?![A-Za-z0-9_])/
 _NOT: /NOT(?![A-Za-z0-9_])/
 _IN: /in(?![A-Za-z0-9_])/
 _FOR: /for(?![A-Za-z0-9_])/
-DURATION_LIT: /\d+(ms|s|min|h)/
+DURATION_LIT: /\d+(ms|s|min|h|d)/
 STRING: /\"[^\"]*\"/
 
 %import common.INT
