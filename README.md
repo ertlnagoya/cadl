@@ -1027,6 +1027,21 @@ cadl amend-diff examples/purpose_av_responder_v1.cadl examples/purpose_av_respon
 
 `cadl purpose-report FILE [--format text|json]` gives the counts, the norms that serve each interest, and the norms that rest on each source. `cadl purpose-impact FILE --source ID [--provision TEXT] [--format text|json]` lists what a change of a source may affect: the sources made under its delegation, the norms that cite it at a matching provision (prefix), their contracts, interests and benchmarks, and the amendable parameters at those norms. When a version declares the extension, `cadl amend-diff` no longer compares these keys as changes of the rules (K.7) and reports instead the interests gained or lost (M-14), the norms whose basis is replaced while their content stays the same (M-15, as for a re-enacted section), the norms whose content changes under the same basis (M-16, a warning), and changes of `sources:`. `cadl sim-ir` adds the key `purpose` with the interests and basis of every norm.
 
+### Assurance Case in GSN
+
+`cadl assurance-gsn FILE` writes an assurance case in GSN that the norms of a model hold, from what the other commands found. The top goal is that the norms of the model hold. Under purpose 0.1 the norms are argued over the interests they serve (`cadl purpose-report`); otherwise over the contracts. Each norm has one goal, shared by every interest it serves. The evidence for a norm comes from `cadl norms-check --format json` (can it be violated, fulfilled, exercised; is it in conflict with another norm) and from the `summary.json` of the simulator of `cadl sim-gen -t behaviour` (in how many instances the monitor reported a broken norm). Two more goals cover `cadl verify`, run here unless `--no-verify` (with the assumptions left to the environment as assumption nodes), and a decision record (`--decisions`), checked with `cadl decisions-verify`.
+
+What the evidence shows against a goal becomes a counter node: a norm that can never be fulfilled or is in conflict, a broken norm that the monitor judged fulfilled, a violation of a norm that the simulator did not break, a failed verify check, or an error of the decision record (L-1 to L-11, such as a decision taken by a party that may not decide the parameter). A norm without evidence is an undeveloped goal.
+
+```bash
+cadl norms-check examples/norms_robot_delivery.cadl --bindings i=1 --format json > nc.json
+cadl sim-gen examples/norms_robot_delivery.cadl -t behaviour -o sim && python sim/simulate.py --faults each --out sim/runs
+cadl assurance-gsn examples/norms_robot_delivery.cadl --norms-check nc.json --simulation sim/runs/summary.json -o case.yaml
+cadl assurance-gsn examples/norms_robot_delivery.cadl --norms-check nc.json --format dot | dot -Tsvg -o case.svg
+```
+
+The output is YAML (the `gsn.yaml` of cadl-robot-town: `id`, `type`, `text`, `supported_by`, `in_context_of`, `by`, and also `ref` and `undeveloped`), JSON (the same nodes with a summary) or DOT. Every node has `by: tool`; whoever adopts the case adds the justifications. `--norms-check` and `--simulation` can be repeated, for example for the slices of a large contract. With `-o` the case goes to the file and a summary, with the counter nodes, to standard output. Exit status 0 when the case has no counter node, 1 when it has one, 2 for a usage problem.
+
 ### Stochastic Model (PRISM Export)
 
 A file that declares `stochastic: 0.1` under `extensions:` may carry a `model:` block (Appendix H of the specification): a parametric discrete-time Markov chain written as guarded probabilistic commands over finite state variables, in which parameters can be bound to `alpha`, `beta`, or `lambda` of a contract. Each regime of `transitions:` is a *design* with its own parameter values and commands. See `examples/stochastic_robot_delivery.cadl`.
@@ -1214,6 +1229,7 @@ src/cadl/
   norms_check.py       Design-time checking of norms: translation to PRISM, questions, witnesses
   agents_runtime.py    Runtime of the agent governance extension: decisions, holds, delegations and audit records on a trace, offline or one line at a time
   audit_log.py         Hash chain of the audit log (SHA-256 or HMAC-SHA256) and its verification (`cadl audit-verify`)
+  assurance.py         Assurance case in GSN from the results of the tools (`cadl assurance-gsn`)
   decisions.py         Decision records of Appendix L: writing, rules L-1 to L-11, findings (`cadl decisions-verify`)
   gateway_core.py      What the gateways share: enforcement point, trace, audit log, holds, inbox, `mcp-approve`, `mcp-message`
   mcp_gateway.py       MCP stdio gateway that decides tool calls with the runtime (`cadl mcp-gateway`, `mcp-approve`, `mcp-message`)
@@ -1318,6 +1334,7 @@ tests/
   agent_policy_diff.py            Inputs, random files and the rule of G.10 for test_agent_policy_diff.py
   test_agents_runtime.py          Runtime of the agent governance extension (`cadl agents-run`): holds, delegations, audit records
   test_audit_log.py               Hash chain of the audit log: every single-byte change, deletion, insertion, reordering, keyed and unkeyed (`cadl audit-verify`)
+  test_assurance_gsn.py           Assurance case in GSN: norm goals, counter nodes from norms-check, the simulator, verify and a decision record (`cadl assurance-gsn`)
   test_decisions.py               Decision records (Appendix L): L-1 to L-11 and the findings, the example record, the same evidence from a person and an LLM (`cadl decisions-verify`)
   test_mcp_gateway.py             MCP gateway with a fake server and client: scenarios replayed through `cadl agents-run`, malformed input, crashes, concurrency
   mcp_fake_server.py              Fake MCP server (stdio) for test_mcp_gateway.py
