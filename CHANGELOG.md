@@ -64,6 +64,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - Code generation rejected an apostrophe in the `role:` of an actor
   ("Director's office"); it is now accepted there and written as a
   JSON string.
+- `cadl codegen -t opa|solidity` with `--version`: a contract that a
+  later version adds got a norms monitor only when FILE was the first
+  version. With a later version as FILE, the targets warned that the
+  earlier version has no such contract and wrote no monitor. The
+  monitors are now the same whichever version is FILE. The monitor of
+  an added contract also takes the shared model and the split of
+  `--split-norms`, like the other monitors; it used to be always the
+  per-instance form.
 
 ## [0.3.55] — 2026-12-09
 
