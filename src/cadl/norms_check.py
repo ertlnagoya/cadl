@@ -94,6 +94,8 @@ MAX_VALUATIONS = 50000
 DEFAULT_MAX_STATES = 50000
 MAX_STATES_BOUND = 1000000
 MAX_ATOMS = 16
+# above this `limit:`, the report notes how much the count adds to the states
+LIMIT_NOTE = 8
 MAX_INSTANCES = 4
 MAX_COMMANDS = 32768
 
@@ -547,12 +549,19 @@ class NormInfo:
     slot: int = -1                     # its variables, the same in every version
     on_amendment: str = "carry_over"
     transform_to: str | None = None
+    limit: int | None = None           # limit: of a prohibition (F.5, item 9)
     suspend_for_ms: int | None = None  # a power: the period of its suspensions (effects.for)
     suspend_for: int | None = None     # ... in steps
 
     @property
     def judged(self) -> bool:
         return self.kind in ("obligation", "prohibition")
+
+    @property
+    def timed(self) -> bool:
+        """A deadline counts for it: a permission lapses at its deadline
+        (F.5, item 4)."""
+        return self.kind in ("obligation", "prohibition", "permission")
 
     @property
     def stem(self) -> str:
@@ -1244,7 +1253,13 @@ class Translator:
         compared with each quantity in info["consts"] and the quantities
         that arithmetic or another quantity is compared with in
         info["domain"]."""
-        from .ast_nodes import Comprehension, QuantifiedExpr
+        from .ast_nodes import Comprehension, Conditional, QuantifiedExpr
+        if isinstance(e, Conditional):
+            # the condition is a predicate; the value is one of the
+            # branches, so what reads it reads each branch (F.5)
+            self._cond(e.cond, scope, info)
+            return self._merge([self._shape(e.then, scope, info),
+                                self._shape(e.else_, scope, info)])
         if isinstance(e, BoolLiteral):
             return self._lit(e.value)
         if isinstance(e, FloatLiteral):
@@ -1253,11 +1268,14 @@ class Translator:
         if isinstance(e, (IntLiteral, StringLiteral)):
             return self._lit(e.value)
         if isinstance(e, UnaryOp) and e.op == "-":
-            s = self._shape(e.operand, scope, info)
-            if s[0] == "lit" and all(isinstance(v, (int, float, Fraction))
-                                     and not isinstance(v, bool) for v in s[1]):
-                return ("lit", tuple(-v for v in s[1]))
-            return ("num", self._keys(s))
+            out = []
+            for s in self._branches(self._shape(e.operand, scope, info)):
+                if s[0] == "lit" and all(isinstance(v, (int, float, Fraction))
+                                         and not isinstance(v, bool) for v in s[1]):
+                    out.append(("lit", tuple(-v for v in s[1])))
+                else:
+                    out.append(("num", self._keys(s)))
+            return self._merge(out)
         if isinstance(e, UnaryOp) and e.op == "NOT":
             self._cond(e.operand, scope, info)
             return ("bool",)
@@ -1286,36 +1304,26 @@ class Translator:
             return ("bool",)
         if isinstance(e, BinaryOp) and e.op == "==" and isinstance(e.right, FunctionCall) \
                 and e.right.name == "__in__":
-            left = self._shape(e.left, scope, info)
-            items = [self._shape(a, scope, info) for a in e.right.args]
-            for it in items:
-                self._compare(left, it, info, None)
-            if left[0] == "qty" and all(it[0] == "lit" for it in items):
-                vals = tuple(v for it in items for v in it[1])
-                for k in left[1]:
-                    info["atoms"].setdefault(k, set()).add(("in", vals))
+            lefts = self._branches(self._shape(e.left, scope, info))
+            items = [self._branches(self._shape(a, scope, info)) for a in e.right.args]
+            for left in lefts:
+                for it in items:
+                    for b in it:
+                        self._compare(left, b, info, None)
+                if left[0] == "qty" and all(b[0] == "lit" for it in items for b in it):
+                    vals = tuple(v for it in items for b in it for v in b[1])
+                    for k in left[1]:
+                        info["atoms"].setdefault(k, set()).add(("in", vals))
             return ("bool",)
         if isinstance(e, BinaryOp) and e.op in ("==", "!=", "<", "<=", ">", ">="):
-            self._compare(self._shape(e.left, scope, info), self._shape(e.right, scope, info),
-                          info, e.op)
+            for a in self._branches(self._shape(e.left, scope, info)):
+                for b in self._branches(self._shape(e.right, scope, info)):
+                    self._compare(a, b, info, e.op)
             return ("bool",)
         if isinstance(e, BinaryOp) and e.op in ("+", "-", "*", "/"):
-            a, b = self._shape(e.left, scope, info), self._shape(e.right, scope, info)
-            if a[0] == "lit" and b[0] == "lit":
-                vals = []
-                for x in a[1]:
-                    for y in b[1]:
-                        try:
-                            if isinstance(x, (bool, str)) or isinstance(y, (bool, str)):
-                                raise TypeError
-                            x, y = Fraction(x), Fraction(y)       # exact, as norms-eval
-                            vals.append(x + y if e.op == "+" else x - y if e.op == "-"
-                                        else x * y if e.op == "*" else x / y)
-                        except Exception:
-                            vals.append(None)
-                return ("arith-lit", tuple(vals))
-            info["raw"].update(self._keys(a) | self._keys(b))
-            return ("num", self._keys(a) | self._keys(b))
+            sa, sb = self._shape(e.left, scope, info), self._shape(e.right, scope, info)
+            return self._merge([self._arith_shape(e.op, a, b, info)
+                                for a in self._branches(sa) for b in self._branches(sb)])
         if isinstance(e, QuantifiedExpr):
             group, values = self._domain_values(e.domain, False)
             self._cond(e.predicate, {**scope, e.variable: (group, values)}, info)
@@ -1326,9 +1334,10 @@ class Translator:
             group, values = self._domain_values(comp.domain, True)
             el = self._shape(comp.element, {**scope, comp.variable: (group, values)}, info)
             if e.name == "count":
-                if el[0] == "qty":
-                    for k in el[1]:
-                        info["atoms"].setdefault(k, set()).add(("truth",))
+                for br in self._branches(el):
+                    if br[0] == "qty":
+                        for k in br[1]:
+                            info["atoms"].setdefault(k, set()).add(("truth",))
                 return ("count", len(values))
             info["raw"].update(self._keys(el))
             if e.name in ("min", "max") and el[0] in ("qty", "lit"):
@@ -1343,16 +1352,54 @@ class Translator:
 
     @staticmethod
     def _keys(s: tuple) -> frozenset:
+        if s[0] == "ite":
+            return frozenset().union(*(Translator._keys(b) for b in s[1]))
         return frozenset(s[1]) if s[0] in ("qty", "minmax", "num") else frozenset()
 
+    @staticmethod
+    def _branches(s: tuple) -> list:
+        """The shapes a value may have: those of the branches of a
+        conditional expression, else the shape itself."""
+        return list(s[1]) if s[0] == "ite" else [s]
+
+    @staticmethod
+    def _merge(shapes: list) -> tuple:
+        out: list = []
+        for s in shapes:
+            for b in Translator._branches(s):
+                if b not in out:
+                    out.append(b)
+        if all(b[0] == "lit" for b in out):
+            return ("lit", tuple(v for b in out for v in b[1]))
+        if len(out) == 1:
+            return out[0]
+        return ("ite", tuple(out))
+
+    def _arith_shape(self, op: str, a: tuple, b: tuple, info: dict) -> tuple:
+        if a[0] == "lit" and b[0] == "lit":
+            vals = []
+            for x in a[1]:
+                for y in b[1]:
+                    try:
+                        if isinstance(x, (bool, str)) or isinstance(y, (bool, str)):
+                            raise TypeError
+                        x, y = Fraction(x), Fraction(y)       # exact, as norms-eval
+                        vals.append(x + y if op == "+" else x - y if op == "-"
+                                    else x * y if op == "*" else x / y)
+                    except Exception:
+                        vals.append(None)
+            return ("arith-lit", tuple(vals))
+        info["raw"].update(self._keys(a) | self._keys(b))
+        return ("num", self._keys(a) | self._keys(b))
+
     def _cond(self, e: Any, scope: dict, info: dict) -> None:
-        s = self._shape(e, scope, info)
-        if s[0] in ("qty",):
-            for k in s[1]:
-                info["consts"].setdefault(k, set()).add(0)       # truth: zero or not
-                info["atoms"].setdefault(k, set()).add(("truth",))
-        elif s[0] in ("num", "minmax"):
-            info["domain"].update(s[1])
+        for s in self._branches(self._shape(e, scope, info)):
+            if s[0] in ("qty",):
+                for k in s[1]:
+                    info["consts"].setdefault(k, set()).add(0)       # truth: zero or not
+                    info["atoms"].setdefault(k, set()).add(("truth",))
+            elif s[0] in ("num", "minmax"):
+                info["domain"].update(s[1])
 
     _FLIP = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!="}
 
@@ -1486,7 +1533,7 @@ class Translator:
         return None
 
     def lin(self, e: Any, scope: dict, fixed: dict, forms: list) -> Any:
-        from .ast_nodes import Comprehension, QuantifiedExpr
+        from .ast_nodes import Comprehension, Conditional, QuantifiedExpr
         if isinstance(e, BoolLiteral):
             return [({}, Fraction(int(e.value)))]
         if isinstance(e, FloatLiteral):
@@ -1558,6 +1605,13 @@ class Translator:
             if e.name == "avg":
                 total = [_lscale(x, Fraction(1, len(elems))) for x in total]
             return total
+        if isinstance(e, Conditional):
+            # the condition decides which branch is the value: its own
+            # comparisons, and the alternatives of both branches
+            self.lin_cond(e.cond, scope, fixed, forms)
+            alts = [x for br in (e.then, e.else_)
+                    for x in (self.lin(br, scope, fixed, forms) or [])]
+            return _ldedupe(alts) or None
         if isinstance(e, (BinaryOp, UnaryOp, QuantifiedExpr)):
             # a condition used as a value: its own comparisons
             self.lin_cond(e, scope, fixed, forms)
@@ -1674,11 +1728,17 @@ class Translator:
             n.suspend_for_ms = getattr(d.effects, "suspend_for_ms", None)
         n.starts = d.trigger is None and d.id not in self.targets
         try:
+            if d.kind in ("prohibition", "permission") and getattr(d, "limit", None) is not None:
+                n.limit = d.limit
+                if d.limit > LIMIT_NOTE:
+                    self._note(f"{d.id}: limit: {d.limit} keeps a count from 0 to "
+                               f"{d.limit + 1} per instance, which multiplies the number "
+                               f"of states by up to {d.limit + 2}")
             if d.trigger:
                 n.trigger = self._term(d.trigger, self.events)
             if d.until:
                 n.until = self._term(d.until, self.events)
-            if d.kind in ("obligation", "prohibition", "power"):
+            if d.kind in ("obligation", "prohibition", "power") or n.limit is not None:
                 n.content = self._term(d.content, self.events, temporal=True, edge=False)
                 if d.kind == "power" and n.content.kind not in ("event", "message"):
                     # norms-eval: such a power is never exercised
@@ -2394,7 +2454,7 @@ class Environment:
         out = []
         for tr in self.trs:
             for n in tr.model_norms():
-                if n.judged and n.deadline_ms is not None:
+                if n.timed and n.deadline_ms is not None:
                     out.append(n.deadline_ms)
                 if n.content is not None and n.content.kind == "temporal":
                     out.append(n.content.window_ms)
@@ -2424,7 +2484,7 @@ class Environment:
         defaults = []
         for tr in self.trs:
             for n in tr.model_norms():
-                if n.judged and n.deadline_ms is not None:
+                if n.timed and n.deadline_ms is not None:
                     n.deadline = n.deadline_ms // step_ms
                 if n.content is not None and n.content.kind == "temporal":
                     n.content.window = n.content.window_ms // step_ms
@@ -2438,6 +2498,8 @@ class Environment:
                 if n.judged:
                     d += (n.deadline or 0) + (n.content.window if n.content.kind == "temporal"
                                               else 0) + 2
+                elif n.kind == "permission" and n.deadline is not None:
+                    d += n.deadline + 2
                 # a suspension with a period: the norm may wait that long
                 d += n.suspend_for or 0
             defaults.append(d)
@@ -2700,6 +2762,7 @@ class _Elimination:
     LOCAL = True        # symmetry of a state
     PRUNE = True        # states that can only give vectors already found
     FOLD = True         # leaves that read min or max of a set
+    EARLY = True        # arithmetic leaves settled by one operand that is not a number
     reduced = True      # run() sets it: False for the elimination of 0.3.31
 
     def __init__(self, env: Any, ids: list, keys: list, linear: bool = False) -> None:
@@ -2748,6 +2811,7 @@ class _Elimination:
             self.kinds[k] = ([("u", i) for i in range(len(vals))] + [("s", s) for s in spaces]
                              + num)
         self.leaves: list = []          # (owner, expr, scope, keys)
+        self.strict: list = []          # per leaf: keys that make it U when not numbers
         self.leaf_pairs: list = []
         self._leaf_ids: dict = {}
         self.memo: dict = {}
@@ -2818,7 +2882,64 @@ class _Elimination:
             ks = tuple(sorted(keys, key=self.index.get))
             self.leaves.append((tr, e, dict(scope), ks))
             self.leaf_pairs.append(tuple((a, b) for i, a in enumerate(ks) for b in ks[i + 1:]))
+            self.strict.append(self._strict_keys(tr, e, tscope, keys))
         return ("leaf", lid)
+
+    def _strict_keys(self, tr: Any, e: Any, tscope: dict, keys: frozenset) -> frozenset:
+        """The quantities of a comparison leaf read inside +, -, * or / of
+        one of its operands: when one of them is not a number (or has no
+        value), the arithmetic has no value and the comparison is U whatever
+        the other quantities are (F.5). The elimination then settles the
+        leaf as soon as that quantity is added, instead of keeping the
+        patterns of the others until all are added (a sum of several
+        quantities compared with a literal)."""
+        if not (isinstance(e, BinaryOp) and e.op in ("<", "<=", ">", ">=", "==", "!=")) \
+                or isinstance(e.right, FunctionCall):
+            return frozenset()
+        refs: list = []
+
+        def arith(n: Any) -> bool:
+            if isinstance(n, BinaryOp) and n.op in ("+", "-", "*", "/"):
+                return arith(n.left) and arith(n.right)
+            if isinstance(n, (IntLiteral, FloatLiteral)):
+                return True
+            ref = n.obj if isinstance(n, MemberAccess) else n
+            if isinstance(ref, ActorRef) and (ref.index is None or isinstance(ref.index, (int, str))
+                                              and ref.index != "*"):
+                refs.append(n)
+                return True
+            return False
+
+        out: set = set()
+        for side in (e.left, e.right):
+            if not (isinstance(side, BinaryOp) and side.op in ("+", "-", "*", "/")):
+                continue
+            refs.clear()
+            if not arith(side):
+                continue
+            for r in refs:
+                info: dict = {"consts": {}, "domain": set(), "keys": set(), "atoms": {},
+                              "raw": set(), "links": [], "order_links": [], "ordered_links": []}
+                saved, notes = tr.quantities, list(tr.notes)
+                tr.quantities = dict(saved)
+                try:
+                    tr._shape(r, tscope, info)
+                except NormsCheckError:
+                    continue
+                finally:
+                    tr.quantities, tr.notes = saved, notes
+                got = {k for k in info["keys"] if k in keys}
+                if len(got) == 1:
+                    out |= got
+        return frozenset(out)
+
+    def _not_number(self, k: str, kind: tuple) -> bool:
+        """Whether every value of this kind of a quantity is not a number."""
+        if kind[0] == "u":
+            return not _is_number(self.unary[k][kind[1]])
+        if kind[0] == "s":
+            return not (isinstance(kind[1], tuple) and kind[1][0] == "num")
+        return False
 
     def _skeleton(self, tr: Any, e: Any, scope: dict, ev: Any) -> Any:
         from .ast_nodes import QuantifiedExpr
@@ -3691,6 +3812,7 @@ class _Elimination:
     def _run(self, limit: int, keep_lists: bool) -> list | None:
         env = self.env
         self.leaves, self.leaf_pairs, self._leaf_ids, self.memo = [], [], {}, {}
+        self.strict = []
         self.cad_cache: dict = {}
         res: list = []
         for i in self.ids:
@@ -3788,6 +3910,9 @@ class _Elimination:
             num = nums | ({x} if kind == ("n",) else set())
             vals = {lid: self._leaf_value(lid, P2, R2) for lid in ready
                     if not num.intersection(self.leaves[lid][3])}
+            if self.EARLY and self._not_number(x, kind):
+                vals.update({lid: "U" for lid in pending
+                             if lid not in self.folds and x in self.strict[lid]})
             res1 = (tuple(self._fold_step(r, x, P2, R2, added) for r in res) if folding
                     else res)
             res2 = tuple(self._simp(r, vals) for r in res1)
@@ -4472,6 +4597,7 @@ class NormsModel:
             self._add(f"pe_{pid}", None, None, False,
                       f"predicate {pid} held at the previous observation")
         self.el_cap: dict = {}
+        self.ct_cap: dict = {}
         for vts in self.vt:
             for nid in self.slot_ids:
                 defs = [n for t in vts for n in t.model_norms() if n.id == nid]
@@ -4489,7 +4615,7 @@ class NormsModel:
                     self._add(f"jn_{n0.stem}", None, None, False,
                               f"{n0.uid} was activated at the last observation")
                 dls = [n.deadline for n in defs if n.deadline is not None]
-                if judged and dls:
+                if n0.timed and dls:
                     self.el_cap[nid] = max(dls)
                     self._add(f"el_{n0.stem}", 0, max(dls) + 1, 0,
                               f"active steps of {n0.uid} (saturated)")
@@ -4504,6 +4630,11 @@ class NormsModel:
                               f"a candidate of {n0.uid} decided true, not yet judged")
                     self._add(f"sf_{n0.stem}", None, None, False,
                               f"a candidate of {n0.uid} decided not true, not yet judged")
+                lims = [n.limit for n in defs if n.limit is not None]
+                if lims:
+                    self.ct_cap[nid] = max(lims)
+                    self._add(f"ct_{n0.stem}", 0, max(lims) + 1, 0,
+                              f"occurrences of the content of {n0.uid} (saturated)")
                 if n0.kind == "power":
                     self._add(f"ex_{n0.stem}", None, None, False, f"{n0.uid} has been exercised")
                 if any(n.judged and n.reparation and t.by_id.get(n.reparation) is not None
@@ -4533,7 +4664,7 @@ class NormsModel:
         if n.judged:
             self._add(f"jn_{n.stem}", None, None, False,
                       f"{n.uid} was activated at the last observation")
-        if n.judged and n.deadline is not None:
+        if n.timed and n.deadline is not None:
             self._add(f"el_{n.stem}", 0, n.deadline + 1, 0,
                       f"active steps of {n.uid} (saturated)")
         if n.judged and n.content.kind == "temporal":
@@ -4545,6 +4676,9 @@ class NormsModel:
                       f"a candidate of {n.uid} decided true, not yet judged")
             self._add(f"sf_{n.stem}", None, None, False,
                       f"a candidate of {n.uid} decided not true, not yet judged")
+        if n.limit is not None:
+            self._add(f"ct_{n.stem}", 0, n.limit + 1, 0,
+                      f"occurrences of the content of {n.uid} (saturated)")
         if n.kind == "power":
             self._add(f"ex_{n.stem}", None, None, False, f"{n.uid} has been exercised")
         rep = tr.by_id.get(n.reparation) if n.reparation and n.judged else None
@@ -4709,11 +4843,13 @@ class NormsModel:
         el = {}
         for n in slot_norms:
             cap = self.el_cap.get(n.id) if self.versioned else (
-                n.deadline if n.judged else None)
+                n.deadline if n.timed else None)
             if cap is not None:
                 e = ir.V(f"el_{n.stem}")
                 el[n.id] = ir.ITE(ir.AND(ir.EQ(S[n.id], ACTIVE), ir.LE(e, cap)),
                                   ir.ADD(e, 1), e)
+        # occurrences of the content of a prohibition with limit:
+        ct = {n.id: ir.V(f"ct_{n.stem}") for n in slot_norms if self.has(f"ct_{n.stem}")}
         # the periods of suspensions (effects.for) that end at this
         # observation: the norm is active again as of this time, before
         # anything else (F.5, item 7); its active time above did not grow
@@ -4776,6 +4912,7 @@ class NormsModel:
                 af = ir.OR(af, df)
         # step 1: counts-as
         occ_ev: dict = {}
+        edge_ev: dict = {}                   # event -> creations by predicate rules
         created: list = []                   # (event, performer) of message rules
         for r in tr.rules:
             if r.status != "model":
@@ -4790,6 +4927,19 @@ class NormsModel:
             else:
                 e = ir.AND(ir.C(ch.vector[r.when.pred] == "T"), ir.NOT(ir.V(f"pe_{r.when.pred}")))
                 occ_ev[r.creates] = ir.OR(occ_ev.get(r.creates, ir.FALSE), e)
+                edge_ev.setdefault(r.creates, []).append(e)
+
+        def occurrences(term: Term, base: tuple) -> tuple:
+            """base plus the number of occurrences of a message or event
+            content at this observation (limit:, F.5 item 9)."""
+            if term.kind == "message":
+                return ir.ADD(base, sum(1 for i in term.atoms if i in msgs))
+            if term.kind == "event":
+                e = ir.ADD(base, sum(1 for name, _ in created if name == term.event))
+                for b in edge_ev.get(term.event, []):
+                    e = ir.ITE(b, ir.ADD(e, 1), e)
+                return e
+            return base
 
         def occurs(term: Term) -> tuple:
             if term.kind == "event":
@@ -4856,7 +5006,20 @@ class NormsModel:
                 act = ir.EQ(s, ACTIVE)
                 open_ = ir.TRUE if n.deadline is None else ir.LE(el[n.id], n.deadline)
                 t = n.content
-                if t.kind == "temporal":
+                if n.limit is not None and n.id in ct:
+                    # limit: each occurrence in the window counts; the
+                    # occurrence beyond the limit violates the prohibition
+                    old = ct[n.id]
+                    cap = (self.ct_cap.get(n.id, n.limit) if self.versioned else n.limit) + 1
+                    total = occurrences(t, old)
+                    total = ir.ITE(ir.LE(total, cap), total, ir.C(cap))
+                    some = ir.NOT(ir.LE(occurrences(t, ir.C(0)), 0))
+                    hit = ir.AND(act, open_, some, ir.NOT(ir.LE(total, n.limit)))
+                    fail = ir.AND(act, ir.NOT(open_))
+                    ct[n.id] = ir.ITE(ir.AND(act, open_), total, old)
+                    s = ir.ITE(hit, viol_code, ir.ITE(fail, ir.C(FULFILLED), s))
+                    newviol[n.id] = hit
+                elif t.kind == "temporal":
                     p0, d0 = _tstep(t.op, 1, False, self._vals(t, ch))
                     hit = ir.AND(act, ir.OR(ir.AND(open_, ir.C(d0 == "T")), ht[n.id]))
                     old_pending = ir.OR(*(ir.NOT(ir.EQ(x, 0)) for x in slots[n.id][1:]))
@@ -4876,6 +5039,20 @@ class NormsModel:
                 else:
                     s = ir.ITE(hit, viol_code, ir.ITE(fail, ir.C(FULFILLED), s))
                     newviol[n.id] = hit
+            elif n.kind == "permission" and n.limit is not None and n.id in ct:
+                # limit: the permission is discharged when the limit is reached
+                act = ir.EQ(s, ACTIVE)
+                old = ct[n.id]
+                cap = (self.ct_cap.get(n.id, n.limit) if self.versioned else n.limit) + 1
+                total = occurrences(n.content, old)
+                total = ir.ITE(ir.LE(total, cap), total, ir.C(cap))
+                ct[n.id] = ir.ITE(act, total, old)
+                s = ir.ITE(ir.AND(act, ir.NOT(ir.LE(total, n.limit - 1))), ir.C(DISCHARGED), s)
+            if n.kind == "permission" and n.deadline is not None and n.id in el:
+                # a permission lapses when its deadline has passed (F.5, item 4),
+                # also one with `limit:` that has not reached the limit
+                lapsed = ir.AND(ir.EQ(s, ACTIVE), ir.NOT(ir.LE(el[n.id], n.deadline)))
+                s = ir.ITE(lapsed, ir.C(DISCHARGED), s)
             if n.until is not None:
                 s = ir.ITE(ir.AND(occurs(n.until), ir.IN(s, IN_FORCE)), ir.C(DISCHARGED), s)
             S[n.id] = s
@@ -4926,6 +5103,8 @@ class NormsModel:
             final = ir.IN(s, FINAL)
             if n.id in el:
                 out[f"el_{n.stem}"] = ir.ITE(final, ir.C(0), el[n.id])
+            if n.id in ct:
+                out[f"ct_{n.stem}"] = ir.ITE(final, ir.C(0), ct[n.id])
             if n.id in slots:
                 for a, x in enumerate(slots[n.id]):
                     out[f"sl_{n.stem}_{a}"] = ir.ITE(final, ir.C(0), x)
@@ -4997,6 +5176,10 @@ class NormsModel:
                     late = ir.AND(inforce, ir.NOT(ir.LE(el[o.id], nd.deadline)),
                                   ir.NOT(pending))
                     forced = ir.ITE(late, ir.C(FULFILLED), st)
+                elif nd.kind == "permission" and nd.deadline is not None and o.id in el:
+                    # the permission has lapsed, also a suspended one
+                    late = ir.AND(inforce, ir.NOT(ir.LE(el[o.id], nd.deadline)))
+                    forced = ir.ITE(late, ir.C(DISCHARGED), st)
             inactive_to = ir.C(ABSENT) if nd is None else ir.C(INACTIVE)
             S[o.id] = ir.ITE(ir.IN(st, FINAL), st,
                              ir.ITE(ir.EQ(st, INACTIVE), inactive_to, forced))
@@ -5013,7 +5196,7 @@ class NormsModel:
             ok = ir.AND(cond, ir.EQ(S[x.id], INACTIVE))
             S[x.id] = ir.ITE(ok, ir.C(ACTIVE), S[x.id])
             if x.id in el:
-                timed = x.kind in ("obligation", "prohibition")
+                timed = x.kind in ("obligation", "prohibition", "permission")
                 el[x.id] = ir.ITE(ok, elapsed if timed else ir.C(0), el[x.id])
         for x in new.model_norms():
             if x.trigger is None and x.id not in new.targets and x.id in added:

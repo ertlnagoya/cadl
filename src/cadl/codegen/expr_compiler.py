@@ -16,6 +16,7 @@ from ..ast_nodes import (
     BinaryOp,
     BoolLiteral,
     Comprehension,
+    Conditional,
     DurationLiteral,
     Expression,
     FloatLiteral,
@@ -151,6 +152,12 @@ def expr_to_python(expr: Expression, ctx: CompilerContext = None) -> str:
             return f"(not {operand})"
         operand = expr_to_python(expr.operand, ctx)
         return f"({expr.op} {operand})"
+
+    if isinstance(expr, Conditional):
+        cond = expr_to_python(expr.cond, ctx)
+        then = expr_to_python(expr.then, ctx)
+        else_ = expr_to_python(expr.else_, ctx)
+        return f"({then} if {cond} else {else_})"
 
     if isinstance(expr, Comprehension):
         prev_locals = ctx.locals.copy()

@@ -21,6 +21,7 @@ from ...ast_nodes import (
     Identifier,
     IntLiteral,
     MemberAccess,
+    Conditional,
     QuantifiedExpr,
     RangeExpr,
     StringLiteral,
@@ -171,6 +172,11 @@ def expr_to_solidity(expr: Expression, ctx: SolidityContext | None = None) -> st
             return f"(!{operand})"
         operand = expr_to_solidity(expr.operand, ctx)
         return f"({expr.op} {operand})"
+
+    if isinstance(expr, Conditional):
+        cond = predicate_to_solidity(expr.cond, ctx)
+        return (f"({cond} ? {expr_to_solidity(expr.then, ctx)} : "
+                f"{expr_to_solidity(expr.else_, ctx)})")
 
     if isinstance(expr, QuantifiedExpr):
         # Solidity doesn't have quantifiers; emit a helper comment

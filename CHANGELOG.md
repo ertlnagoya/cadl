@@ -8,6 +8,69 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Norms extension (Appendix F): `limit: n` on a permission or a
+  prohibition whose content is a message event or an institutional
+  event (N-20). Each matching message and each creation of the event
+  counts while the norm is active (not while it is suspended, and only
+  inside its deadline window). A permission is discharged at the n-th
+  occurrence; a prohibition is violated by the occurrence that makes the
+  count greater than n, so "at most n times" no longer needs a counts-as
+  rule and a quantity. An amendment keeps the count. `cadl norms-eval`,
+  the Python monitor and `cadl agents-run` implement it; at the boundary
+  (G.5) a prohibition with `limit: n` is in force once n allowed
+  messages have matched it, so the (n+1)-th is denied. N-12 and N-13 do
+  not warn about a prohibition with `limit:`. The IR has the key `limit`.
+  The norms monitors of the OPA and Solidity targets evaluate it too,
+  also with versions. `cadl norms-check` keeps the count from 0 to
+  n + 1 for each norm with `limit: n`, and its report says so when n is
+  above 8 (the count multiplies the number of states by up to n + 2).
+  The shared form of the Solidity monitor, the default, leaves out a
+  contract with `limit:` and says so; `--per-instance` generates its
+  monitor.
+- Norms extension (Appendix F): a permission may have `deadline:` (N-4).
+  It becomes `discharged` at the first observation after its deadline,
+  measured from its activation without the time spent suspended; at
+  exactly the deadline it is still active. An amendment whose new
+  deadline is already exceeded discharges it, and `transform:` counts the
+  elapsed time against it. `cadl norms-eval`, the Python monitor
+  (`next_deadline`, `next_check`) and `cadl agents-run` implement it. At
+  the boundary (G.5) the flag of such a permission is false at a message
+  later than the deadline, also before an observation discharges it, and
+  a delegation from it is no longer valid then. The norms monitors of the
+  OPA and Solidity targets evaluate it too, also with versions.
+  `cadl norms-check` models the lapse with the active time of the
+  permission, as for an obligation.
+- Expressions (Appendix A, A.10): the conditional expression
+  `if C then A else B`. It binds more loosely than every operator, so an
+  operand is written in parentheses (`40 * (if signed then 1 else 0)`);
+  `if`, `then` and `else` are reserved words (A.11). Its value is that of
+  the branch `C` selects, and it has none while `C` has none (F.5).
+  `cadl check` refuses a temporal operator inside it and branches that
+  are literals of different types (N-16). `cadl norms-eval`, the norms
+  monitors of the Python, OPA and Solidity targets (the shared form
+  and the per-instance one), the Python target,
+  the Solidity target's contract code, the predicate evaluator of the
+  unity-csharp target, and the SMT checks of `cadl verify` (`If`)
+  evaluate it. `cadl norms-check` translates it: the condition and both
+  branches are read like the other parts of a predicate. The contract
+  policy of the OPA target leaves such a predicate out as it does a
+  quantifier, with the reason.
+- `cadl assurance-gsn FILE`: an assurance case in GSN that the norms of a
+  model hold. One goal per norm, argued over the interests the norms serve
+  (purpose 0.1) or over the contracts; the evidence comes from
+  `cadl verify`, the JSON reports of `cadl norms-check`, the summary of the
+  behaviour simulator and a decision record. Counter nodes show what the
+  evidence shows against a goal, including the errors of
+  `cadl decisions-verify` (L-1 to L-11), which the decision GSN of
+  cadl-explorer does not show. Output: YAML (the `gsn.yaml` of
+  cadl-robot-town), JSON or DOT.
+- `cadl verify`: assume-guarantee composition. Each assumption of a
+  contract is checked against the guarantees of the other contracts in
+  force with it: discharged (with the contracts that discharge it),
+  contradicted (`FAIL`), or open on the environment (`INFO`). A cycle of
+  contracts that discharge each other's assumptions is a warning. Up to
+  now `verify` checked only that the assumptions and guarantees of
+  contracts that share a party are consistent.
 - The duration unit `d` (a day, 86400 s), wherever a duration is
   accepted, and in the targets.
 - `cadl check` warnings:
@@ -44,6 +107,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `cadl norms-check`: a comparison of a sum (or other `+`, `-`, `*`,
+  `/`) of several quantities is now settled as U as soon as one of them
+  is added with a value that is not a number (F.5). Before, the
+  elimination of F.12 kept the patterns of the other quantities until all
+  of them were added, and refused a sum of three quantities next to a few
+  conditions at the default limit. The vectors found are the same.
 - Solidity target: the per-contract skeletons referred to undeclared
   `actors_<x>.<attr>`, `state.<x>` and functions, and did not compile.
   The values are now `stateUint["..."]` and `stateBool["..."]`, keyed

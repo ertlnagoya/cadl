@@ -106,7 +106,7 @@ def _base(regimes: dict | None) -> str:
     return text + "\n\n" + REGIMES_PART.read_text(encoding="utf-8").rstrip("\n")
 SCALE = 10 ** 6
 _OPS = {"lit": 0, "name": 1, "sym": 2, "mem": 3, "req": 4, "not": 5, "and": 6, "or": 7,
-        "bin": 8, "in": 9, "within": 10, "throughout": 11, "until": 12}
+        "bin": 8, "in": 9, "within": 10, "throughout": 11, "until": 12, "ite": 14}
 _BOPS = {"==": 0, "!=": 1, "<": 2, "<=": 3, ">": 4, ">=": 5, "+": 6, "-": 7}
 _KINDS = {"obligation": 0, "permission": 1, "prohibition": 2, "power": 3}
 _TERMS = {"event": 1, "message": 2, "predicate": 3}
@@ -129,8 +129,8 @@ SOLC_CHECKED = ("0.8.24", "0.8.37")
 # and with 200 runs, plus 3 %; tests/test_norms_monitor_targets.py checks
 # them against solc. From cadl 0.3.55 settle and onViolation are in
 # CadlNormsActs (the monitor was 17 250 bytes, CadlNormsActs 12 200).
-RUNTIME_ESTIMATE = {"monitor": 16150, "CadlNormsValues": 7810, "CadlNormsEval": 11550,
-                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 15700,
+RUNTIME_ESTIMATE = {"monitor": 16420, "CadlNormsValues": 7810, "CadlNormsEval": 11670,
+                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 17110,
                     "CadlNormsMulti": 16270}
 
 
@@ -369,6 +369,8 @@ def _children(node: dict) -> list[int]:
         return [node["l"], *node["items"]]
     if op == "until":
         return [node["p"], node["q"]]
+    if op == "ite":
+        return [node["c"], node["t"], node["e"]]
     return []
 
 
@@ -681,6 +683,8 @@ def _node_lines(nodes: list[dict], skip: set, general: frozenset = frozenset()) 
             a, d = nd["x"], scaled(nd["d"], where)
         elif op == "until":
             a, b, d = nd["p"], nd["q"], scaled(nd["d"], where)
+        elif op == "ite":
+            a, b, items = nd["c"], nd["t"], [nd["e"]]
         code = _OP_GVAL if k in general else _OPS[op]
         out.append(f"        _node({code}, {bop}, {a}, {b}, {d}, {ik}, {s1}, {s2}, {s3}, "
                    f"{lk}, {ln}, {ls});")
@@ -774,6 +778,8 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef,
             f"{scaled(deadline, 'deadline') if deadline is not None else 0}, "
             f"{str(nd['target']).lower()});")
         norm_lines += _window_lines(ir, nd)
+        if nd.get("limit") is not None:
+            norm_lines.append(f"        d.hasLimit = true; d.limit = {int(nd['limit'])};")
         if nd["bearer"] is not None:
             norm_lines.append("        d.hasBearer = true;")
             norm_lines.append(f"        _pat(d.bearer, {_pat_args(nd['bearer'])});")
@@ -1130,7 +1136,8 @@ def _shift_ir(ir: dict, off: int) -> dict:
 
 
 _NODE_KEYS = {"not": ("x",), "within": ("x",), "throughout": ("x",), "and": ("l", "r"),
-              "or": ("l", "r"), "bin": ("l", "r"), "in": ("l",), "until": ("p", "q")}
+              "or": ("l", "r"), "bin": ("l", "r"), "in": ("l",), "until": ("p", "q"),
+              "ite": ("c", "t", "e")}
 
 
 def _shape(nodes: list[dict], root: int) -> str:
@@ -1354,6 +1361,8 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
                 version_lines.append(f"        _shareContent({pos_of[u][nd['id']]});")
             else:
                 version_lines += _window_lines(s, nd)
+            if nd.get("limit") is not None:
+                version_lines.append(f"        d.hasLimit = true; d.limit = {int(nd['limit'])};")
             if nd["bearer"] is not None:
                 version_lines.append("        d.hasBearer = true;")
                 version_lines.append(f"        _pat(d.bearer, {_pat_args(nd['bearer'])});")
