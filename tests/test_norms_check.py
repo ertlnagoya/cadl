@@ -2960,3 +2960,35 @@ def test_late_starts_have_fewer_observations_noted():
     _sos, m, _pm = model_of("MULTI", **MULTI_ANY)
     from cadl.norms_check import _report_head
     assert any("starts at observation s has at most" in n for n in _report_head(m)["notes"])
+
+
+def _weights(n: int) -> str:
+    s = " + ".join(f"X.w{i}" for i in range(n))
+    preds = [f"X.a AND X.t == 2 AND NOT ({s} >= 80)",
+             f"X.a AND X.b AND {s} >= 60",
+             f"X.t < 2 AND X.c AND {s} >= 50"]
+    return "norms:\n" + "".join(
+        f"  - id: p{i}\n    kind: prohibition\n    bearer: D\n    content: \"{c}\"\n"
+        for i, c in enumerate(preds))
+
+
+def test_a_sum_is_settled_by_an_operand_that_is_not_a_number(monkeypatch):
+    """A comparison of a sum is U as soon as one of its quantities is not a
+    number (F.5), so the elimination settles it then, instead of keeping
+    the patterns of the other quantities until all are added. The vectors
+    are those found without it, and a sum of five quantities, refused
+    before at the default limit, is translated (memo of the IW3IP hands-on
+    prototype, TIER_DECISION)."""
+    from cadl.norms_check import _Elimination
+
+    def vectors(n, **kw):
+        m = build_model(make_sos(_weights(n)), domains=["X.t=0..3"], **kw)
+        return [sorted(v for v, _vals in c[1]) for c in m.trs[0].components]
+
+    got = vectors(2)
+    monkeypatch.setattr(_Elimination, "EARLY", False)
+    assert vectors(2, max_states=1000000) == got
+    with pytest.raises(NormsCheckError, match="--max-states"):
+        vectors(3)
+    monkeypatch.setattr(_Elimination, "EARLY", True)
+    assert vectors(5) == got

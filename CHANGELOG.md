@@ -24,6 +24,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   the arguments that some norm compares.
 - G-14 warns about an argument that the boundary does not compare, and
   about a name in the arguments that no party binds.
+- `cadl verify`: assume-guarantee composition. Each assumption of a
+  contract is checked against the guarantees of the other contracts in
+  force with it: discharged (with the contracts that discharge it),
+  contradicted (`FAIL`), or open on the environment (`INFO`). A cycle of
+  contracts that discharge each other's assumptions is a warning. Up to
+  now `verify` checked only that the assumptions and guarantees of
+  contracts that share a party are consistent.
 - The duration unit `d` (a day, 86400 s), wherever a duration is
   accepted, and in the targets.
 - `cadl check` warnings:
@@ -74,6 +81,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `cadl norms-check`: a comparison of a sum (or other `+`, `-`, `*`,
+  `/`) of several quantities is now settled as U as soon as one of them
+  is added with a value that is not a number (F.5). Before, the
+  elimination of F.12 kept the patterns of the other quantities until all
+  of them were added, and refused a sum of three quantities next to a few
+  conditions at the default limit. The vectors found are the same.
 - Solidity target: the per-contract skeletons referred to undeclared
   `actors_<x>.<attr>`, `state.<x>` and functions, and did not compile.
   The values are now `stateUint["..."]` and `stateBool["..."]`, keyed
