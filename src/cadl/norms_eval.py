@@ -1894,6 +1894,17 @@ class _Term:
             return bool(self.matching_messages(k))
         return self._becomes_true(k)
 
+    def count(self, k: int, created: list[dict]) -> int:
+        """The number of occurrences at observation k of a content that is
+        an event (one per creation) or a message (one per message)."""
+        if self.error:
+            return 0
+        if self.kind == "event":
+            return sum(1 for e in created if e["name"] == self.text)
+        if self.kind == "message":
+            return len(self.matching_messages(k))
+        return 0
+
     def content(self, k: int, n: int, created: list[dict]) -> Any:
         """The value of a content at observation k, given observations
         0..n. An event or a message is decided at its own observation."""
@@ -1912,6 +1923,8 @@ class _NormInst:
         self.until = _Term(d.until, events, ev) if d.until else None
         self.content = _Term(d.content, events, ev, temporal=True)
         self.deadline = _deadline(d)
+        self.limit = getattr(d, "limit", None)
+        self.count = 0                     # occurrences of the content (limit:)
         self.frozen: str | None = None
         bad = getattr(d, "invalid_deadline", None)
         if bad is not None:
@@ -2305,7 +2318,7 @@ class _Engine:
         self._warn_frozen(inst)
         for attr in ("state", "verdict", "activated_at", "activated_index", "active_since",
                      "elapsed_before", "judge_from", "time", "history", "elapsed_start",
-                     "resume_at"):
+                     "count", "resume_at"):
             setattr(inst, attr, getattr(o, attr))
         if hasattr(o, "clocks"):
             inst.clocks = o.clocks
@@ -2518,6 +2531,37 @@ class _Engine:
                 self._log(n, "ignored",
                           f"{norm.d.id}: trigger ignored, the norm is {norm.state}", norm=norm.d.id)
 
+    def _judge_limit(self, norm: _NormInst, n: int, created: list[dict], clock: Any,
+                     violated: list[_NormInst], real: Any = None) -> None:
+        """Step 4 for an active norm with `limit:` (F.5, item 9): its
+        content is a message or an event, and each occurrence counts. A
+        prohibition is violated by an occurrence beyond the limit, a
+        permission is discharged when the limit is reached."""
+        kind = norm.d.kind
+        elapsed = norm.elapsed(clock)
+        in_window = norm.deadline is None or elapsed <= norm.deadline
+        new = 0
+        if in_window and norm.d.id not in self._exempt.get(n, ()):
+            new = norm.content.count(n, created)
+            norm.count += new
+        if kind == "prohibition" and new and norm.count > norm.limit:
+            self._set(norm, n, "violated",
+                      f"content occurred {norm.count} times, more than the limit of "
+                      f"{norm.limit}: {norm.content.text}")
+            violated.append(norm)
+        elif kind == "prohibition" and not in_window:
+            due = norm.closed_at(clock)
+            if due is None:
+                due = clock - (elapsed - norm.deadline)
+            if real is not None:
+                due = real(due, n)
+            self._set(norm, n, "fulfilled",
+                      f"window of {_fmt_t(norm.deadline)}s closed at t={_fmt_t(due)} "
+                      f"with the content {norm.count} times, within the limit of {norm.limit}")
+        elif kind == "permission" and norm.count >= norm.limit:
+            self._set(norm, n, "discharged",
+                      f"limit of {norm.limit} reached: content occurred {norm.count} times")
+
     def _judge(self, n: int, created: list[dict]) -> list[_NormInst]:
         t = self.obs[n].t
         violated: list[_NormInst] = []
@@ -2525,7 +2569,9 @@ class _Engine:
             if norm.frozen or n < norm.judge_from:
                 continue
             kind = norm.d.kind
-            if norm.state == "active" and kind in ("obligation", "prohibition"):
+            if norm.state == "active" and norm.limit is not None:
+                self._judge_limit(norm, n, created, t, violated)
+            elif norm.state == "active" and kind in ("obligation", "prohibition"):
                 elapsed = norm.elapsed(t)
                 open_ = norm.deadline is None or elapsed <= norm.deadline
                 if open_:
@@ -2563,9 +2609,10 @@ class _Engine:
                         self._set(norm, n, "fulfilled",
                                   f"window of {_fmt_t(norm.deadline)}s closed at "
                                   f"t={_fmt_t(due)} without the content")
-            elif (norm.state == "active" and kind == "permission" and norm.deadline is not None
+            if (norm.state == "active" and kind == "permission" and norm.deadline is not None
                     and norm.elapsed(t) > norm.deadline):
-                # a permission lapses when its deadline has passed (F.5, item 4)
+                # a permission lapses when its deadline has passed (F.5, item 4),
+                # also one with `limit:` that has not reached the limit
                 due = norm.closed_at(t)
                 if due is None:
                     due = t - (norm.elapsed(t) - norm.deadline)
@@ -2638,6 +2685,10 @@ class _Engine:
                 else:
                     self._set(norm, n, "violated", f"{why} after the deadline without the content")
                     late.append(norm)
+            elif in_force and kind == "prohibition" and norm.limit is not None:
+                self._set(norm, n, "fulfilled",
+                          f"{why} with the content {norm.count} times, within the limit "
+                          f"of {norm.limit}")
             elif in_force and kind == "prohibition":
                 self._set(norm, n, "fulfilled", f"{why} without the content")
             else:
@@ -3050,7 +3101,9 @@ class _RegimeEngine(_Engine):
             if norm.frozen or n < norm.judge_from:
                 continue
             kind = norm.d.kind
-            if norm.state == "active" and kind in ("obligation", "prohibition"):
+            if norm.state == "active" and norm.limit is not None:
+                self._judge_limit(norm, n, created, c, violated, self._real)
+            elif norm.state == "active" and kind in ("obligation", "prohibition"):
                 elapsed = norm.elapsed(c)
                 open_ = norm.deadline is None or elapsed <= norm.deadline
                 if open_:
@@ -3089,9 +3142,10 @@ class _RegimeEngine(_Engine):
                         self._set(norm, n, "fulfilled",
                                   f"window of {_fmt_t(norm.deadline)}s closed at "
                                   f"t={_fmt_t(due)} without the content")
-            elif (norm.state == "active" and kind == "permission" and norm.deadline is not None
+            if (norm.state == "active" and kind == "permission" and norm.deadline is not None
                     and norm.elapsed(c) > norm.deadline):
-                # a permission lapses when its deadline has passed (F.5, item 4)
+                # a permission lapses when its deadline has passed (F.5, item 4),
+                # also one with `limit:` that has not reached the limit
                 due = norm.closed_at(c)
                 if due is None:
                     due = c - (norm.elapsed(c) - norm.deadline)
@@ -3133,6 +3187,10 @@ class _RegimeEngine(_Engine):
                 else:
                     self._set(norm, n, "violated", f"{why} after the deadline without the content")
                     late.append(norm)
+            elif in_force and kind == "prohibition" and norm.limit is not None:
+                self._set(norm, n, "fulfilled",
+                          f"{why} with the content {norm.count} times, within the limit "
+                          f"of {norm.limit}")
             elif in_force and kind == "prohibition":
                 self._set(norm, n, "fulfilled", f"{why} without the content")
             else:

@@ -235,7 +235,7 @@ library CadlNormsVersions {
                 m.recs[j] = x.nr[j];
                 m.dp[j] = x.nd[j];
             } else {                                       // new in the version
-                m.recs[j] = NormRec(INACTIVE, V_PENDING, false, 0, -1, false, 0, 0, 0, false, 0);
+                m.recs[j] = NormRec(INACTIVE, V_PENDING, false, 0, -1, false, 0, 0, 0, 0, false, 0);
                 m.dp[j] = x.lb + j;
             }
         }

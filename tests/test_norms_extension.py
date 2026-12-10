@@ -829,7 +829,7 @@ class TestIR:
         ack, rep, pw = c["norms"]
         assert list(ack) == [
             "id", "kind", "bearer", "counterparty", "trigger", "until", "content",
-            "deadline_ms", "on_violation_severity", "on_violation_sanction",
+            "deadline_ms", "limit", "on_violation_severity", "on_violation_sanction",
             "on_violation_reparation", "on_violation_transition",
             "effects_activate", "effects_suspend", "effects_resume",
             "effects_discharge", "on_amendment", "transform_to",
@@ -872,6 +872,7 @@ class TestIR:
             "until": None,
             "content": "ROBOT[i] -> DISPATCHER : ack(accepted)",
             "deadline_ms": 5000,
+            "limit": None,
             "on_violation_severity": "Major",
             "on_violation_sanction": None,
             "on_violation_reparation": "report_failure",
