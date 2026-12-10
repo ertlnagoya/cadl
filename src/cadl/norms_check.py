@@ -2709,6 +2709,7 @@ class _Elimination:
     LOCAL = True        # symmetry of a state
     PRUNE = True        # states that can only give vectors already found
     FOLD = True         # leaves that read min or max of a set
+    EARLY = True        # arithmetic leaves settled by one operand that is not a number
     reduced = True      # run() sets it: False for the elimination of 0.3.31
 
     def __init__(self, env: Any, ids: list, keys: list, linear: bool = False) -> None:
@@ -2757,6 +2758,7 @@ class _Elimination:
             self.kinds[k] = ([("u", i) for i in range(len(vals))] + [("s", s) for s in spaces]
                              + num)
         self.leaves: list = []          # (owner, expr, scope, keys)
+        self.strict: list = []          # per leaf: keys that make it U when not numbers
         self.leaf_pairs: list = []
         self._leaf_ids: dict = {}
         self.memo: dict = {}
@@ -2827,7 +2829,64 @@ class _Elimination:
             ks = tuple(sorted(keys, key=self.index.get))
             self.leaves.append((tr, e, dict(scope), ks))
             self.leaf_pairs.append(tuple((a, b) for i, a in enumerate(ks) for b in ks[i + 1:]))
+            self.strict.append(self._strict_keys(tr, e, tscope, keys))
         return ("leaf", lid)
+
+    def _strict_keys(self, tr: Any, e: Any, tscope: dict, keys: frozenset) -> frozenset:
+        """The quantities of a comparison leaf read inside +, -, * or / of
+        one of its operands: when one of them is not a number (or has no
+        value), the arithmetic has no value and the comparison is U whatever
+        the other quantities are (F.5). The elimination then settles the
+        leaf as soon as that quantity is added, instead of keeping the
+        patterns of the others until all are added (a sum of several
+        quantities compared with a literal)."""
+        if not (isinstance(e, BinaryOp) and e.op in ("<", "<=", ">", ">=", "==", "!=")) \
+                or isinstance(e.right, FunctionCall):
+            return frozenset()
+        refs: list = []
+
+        def arith(n: Any) -> bool:
+            if isinstance(n, BinaryOp) and n.op in ("+", "-", "*", "/"):
+                return arith(n.left) and arith(n.right)
+            if isinstance(n, (IntLiteral, FloatLiteral)):
+                return True
+            ref = n.obj if isinstance(n, MemberAccess) else n
+            if isinstance(ref, ActorRef) and (ref.index is None or isinstance(ref.index, (int, str))
+                                              and ref.index != "*"):
+                refs.append(n)
+                return True
+            return False
+
+        out: set = set()
+        for side in (e.left, e.right):
+            if not (isinstance(side, BinaryOp) and side.op in ("+", "-", "*", "/")):
+                continue
+            refs.clear()
+            if not arith(side):
+                continue
+            for r in refs:
+                info: dict = {"consts": {}, "domain": set(), "keys": set(), "atoms": {},
+                              "raw": set(), "links": [], "order_links": [], "ordered_links": []}
+                saved, notes = tr.quantities, list(tr.notes)
+                tr.quantities = dict(saved)
+                try:
+                    tr._shape(r, tscope, info)
+                except NormsCheckError:
+                    continue
+                finally:
+                    tr.quantities, tr.notes = saved, notes
+                got = {k for k in info["keys"] if k in keys}
+                if len(got) == 1:
+                    out |= got
+        return frozenset(out)
+
+    def _not_number(self, k: str, kind: tuple) -> bool:
+        """Whether every value of this kind of a quantity is not a number."""
+        if kind[0] == "u":
+            return not _is_number(self.unary[k][kind[1]])
+        if kind[0] == "s":
+            return not (isinstance(kind[1], tuple) and kind[1][0] == "num")
+        return False
 
     def _skeleton(self, tr: Any, e: Any, scope: dict, ev: Any) -> Any:
         from .ast_nodes import QuantifiedExpr
@@ -3700,6 +3759,7 @@ class _Elimination:
     def _run(self, limit: int, keep_lists: bool) -> list | None:
         env = self.env
         self.leaves, self.leaf_pairs, self._leaf_ids, self.memo = [], [], {}, {}
+        self.strict = []
         self.cad_cache: dict = {}
         res: list = []
         for i in self.ids:
@@ -3797,6 +3857,9 @@ class _Elimination:
             num = nums | ({x} if kind == ("n",) else set())
             vals = {lid: self._leaf_value(lid, P2, R2) for lid in ready
                     if not num.intersection(self.leaves[lid][3])}
+            if self.EARLY and self._not_number(x, kind):
+                vals.update({lid: "U" for lid in pending
+                             if lid not in self.folds and x in self.strict[lid]})
             res1 = (tuple(self._fold_step(r, x, P2, R2, added) for r in res) if folding
                     else res)
             res2 = tuple(self._simp(r, vals) for r in res1)

@@ -224,6 +224,8 @@ cadl ai "A fleet of 5 autonomous drones surveying farmland, coordinated by a gro
 cadl ai -f requirements.txt -o output.cadl
 ```
 
+**Assume-guarantee composition.** `cadl verify` also composes the contracts: each `assume:` item of a contract is checked (with z3) against the `guarantee:` items of the other contracts that some regime has in force with it. An assumption that those guarantees imply is discharged and names them (`EDGE.level <= 7 (by DISCLOSURE_RULES)`), first by single contracts, then by all of them together. An assumption they contradict is a `FAIL`, and one they leave open is left to the environment. The check `Composition 'C' assumptions` is `PASS` when every assumption of C is discharged and `INFO` when some are open. Contracts that rely on each other in a cycle (A's assumption is discharged by B, and B's by A) get a `WARN` line, `Composition circularity`, because such reasoning is sound only with an induction over time that `cadl verify` does not do.
+
 ## Architecture
 
 The CADL toolchain follows a standard compiler pipeline:
