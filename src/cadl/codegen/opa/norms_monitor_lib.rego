@@ -246,6 +246,13 @@ not3(v) := v if {
 	v == true
 } else := true
 
+# if c then a else b: no value while the condition has none
+ite3(c, a, b) := c if {
+	is_mark(c)
+} else := a if {
+	c == true
+} else := b
+
 plain(v) := v["$sym"] if {
 	vk(v) == "S"
 } else := v

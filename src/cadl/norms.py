@@ -18,6 +18,7 @@ from .ast_nodes import (
     ActorRef,
     BinaryOp,
     Comprehension,
+    Conditional,
     ContractDef,
     FunctionCall,
     MemberAccess,
@@ -53,6 +54,9 @@ def temporal_calls(expr: Any) -> Iterator[FunctionCall]:
         yield from temporal_calls(expr.right)
     elif isinstance(expr, UnaryOp):
         yield from temporal_calls(expr.operand)
+    elif isinstance(expr, Conditional):
+        for x in (expr.cond, expr.then, expr.else_):
+            yield from temporal_calls(x)
     elif isinstance(expr, QuantifiedExpr):
         yield from temporal_calls(expr.domain)
         yield from temporal_calls(expr.predicate)
