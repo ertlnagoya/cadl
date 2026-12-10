@@ -8,6 +8,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Expressions (Appendix A, A.10): the conditional expression
+  `if C then A else B`. It binds more loosely than every operator, so an
+  operand is written in parentheses (`40 * (if signed then 1 else 0)`);
+  `if`, `then` and `else` are reserved words (A.11). Its value is that of
+  the branch `C` selects, and it has none while `C` has none (F.5).
+  `cadl check` refuses a temporal operator inside it and branches that
+  are literals of different types (N-16). `cadl norms-eval`, the norms
+  monitors of the Python, OPA and Solidity targets (the shared form
+  and the per-instance one), the Python target,
+  the Solidity target's contract code, the predicate evaluator of the
+  unity-csharp target, and the SMT checks of `cadl verify` (`If`)
+  evaluate it. `cadl norms-check` translates it: the condition and both
+  branches are read like the other parts of a predicate. The contract
+  policy of the OPA target leaves such a predicate out as it does a
+  quantifier, with the reason.
 - `cadl assurance-gsn FILE`: an assurance case in GSN that the norms of a
   model hold. One goal per norm, argued over the interests the norms serve
   (purpose 0.1) or over the contracts; the evidence comes from

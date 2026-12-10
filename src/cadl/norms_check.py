@@ -1244,7 +1244,13 @@ class Translator:
         compared with each quantity in info["consts"] and the quantities
         that arithmetic or another quantity is compared with in
         info["domain"]."""
-        from .ast_nodes import Comprehension, QuantifiedExpr
+        from .ast_nodes import Comprehension, Conditional, QuantifiedExpr
+        if isinstance(e, Conditional):
+            # the condition is a predicate; the value is one of the
+            # branches, so what reads it reads each branch (F.5)
+            self._cond(e.cond, scope, info)
+            return self._merge([self._shape(e.then, scope, info),
+                                self._shape(e.else_, scope, info)])
         if isinstance(e, BoolLiteral):
             return self._lit(e.value)
         if isinstance(e, FloatLiteral):
@@ -1253,11 +1259,14 @@ class Translator:
         if isinstance(e, (IntLiteral, StringLiteral)):
             return self._lit(e.value)
         if isinstance(e, UnaryOp) and e.op == "-":
-            s = self._shape(e.operand, scope, info)
-            if s[0] == "lit" and all(isinstance(v, (int, float, Fraction))
-                                     and not isinstance(v, bool) for v in s[1]):
-                return ("lit", tuple(-v for v in s[1]))
-            return ("num", self._keys(s))
+            out = []
+            for s in self._branches(self._shape(e.operand, scope, info)):
+                if s[0] == "lit" and all(isinstance(v, (int, float, Fraction))
+                                         and not isinstance(v, bool) for v in s[1]):
+                    out.append(("lit", tuple(-v for v in s[1])))
+                else:
+                    out.append(("num", self._keys(s)))
+            return self._merge(out)
         if isinstance(e, UnaryOp) and e.op == "NOT":
             self._cond(e.operand, scope, info)
             return ("bool",)
@@ -1286,36 +1295,26 @@ class Translator:
             return ("bool",)
         if isinstance(e, BinaryOp) and e.op == "==" and isinstance(e.right, FunctionCall) \
                 and e.right.name == "__in__":
-            left = self._shape(e.left, scope, info)
-            items = [self._shape(a, scope, info) for a in e.right.args]
-            for it in items:
-                self._compare(left, it, info, None)
-            if left[0] == "qty" and all(it[0] == "lit" for it in items):
-                vals = tuple(v for it in items for v in it[1])
-                for k in left[1]:
-                    info["atoms"].setdefault(k, set()).add(("in", vals))
+            lefts = self._branches(self._shape(e.left, scope, info))
+            items = [self._branches(self._shape(a, scope, info)) for a in e.right.args]
+            for left in lefts:
+                for it in items:
+                    for b in it:
+                        self._compare(left, b, info, None)
+                if left[0] == "qty" and all(b[0] == "lit" for it in items for b in it):
+                    vals = tuple(v for it in items for b in it for v in b[1])
+                    for k in left[1]:
+                        info["atoms"].setdefault(k, set()).add(("in", vals))
             return ("bool",)
         if isinstance(e, BinaryOp) and e.op in ("==", "!=", "<", "<=", ">", ">="):
-            self._compare(self._shape(e.left, scope, info), self._shape(e.right, scope, info),
-                          info, e.op)
+            for a in self._branches(self._shape(e.left, scope, info)):
+                for b in self._branches(self._shape(e.right, scope, info)):
+                    self._compare(a, b, info, e.op)
             return ("bool",)
         if isinstance(e, BinaryOp) and e.op in ("+", "-", "*", "/"):
-            a, b = self._shape(e.left, scope, info), self._shape(e.right, scope, info)
-            if a[0] == "lit" and b[0] == "lit":
-                vals = []
-                for x in a[1]:
-                    for y in b[1]:
-                        try:
-                            if isinstance(x, (bool, str)) or isinstance(y, (bool, str)):
-                                raise TypeError
-                            x, y = Fraction(x), Fraction(y)       # exact, as norms-eval
-                            vals.append(x + y if e.op == "+" else x - y if e.op == "-"
-                                        else x * y if e.op == "*" else x / y)
-                        except Exception:
-                            vals.append(None)
-                return ("arith-lit", tuple(vals))
-            info["raw"].update(self._keys(a) | self._keys(b))
-            return ("num", self._keys(a) | self._keys(b))
+            sa, sb = self._shape(e.left, scope, info), self._shape(e.right, scope, info)
+            return self._merge([self._arith_shape(e.op, a, b, info)
+                                for a in self._branches(sa) for b in self._branches(sb)])
         if isinstance(e, QuantifiedExpr):
             group, values = self._domain_values(e.domain, False)
             self._cond(e.predicate, {**scope, e.variable: (group, values)}, info)
@@ -1326,9 +1325,10 @@ class Translator:
             group, values = self._domain_values(comp.domain, True)
             el = self._shape(comp.element, {**scope, comp.variable: (group, values)}, info)
             if e.name == "count":
-                if el[0] == "qty":
-                    for k in el[1]:
-                        info["atoms"].setdefault(k, set()).add(("truth",))
+                for br in self._branches(el):
+                    if br[0] == "qty":
+                        for k in br[1]:
+                            info["atoms"].setdefault(k, set()).add(("truth",))
                 return ("count", len(values))
             info["raw"].update(self._keys(el))
             if e.name in ("min", "max") and el[0] in ("qty", "lit"):
@@ -1343,16 +1343,54 @@ class Translator:
 
     @staticmethod
     def _keys(s: tuple) -> frozenset:
+        if s[0] == "ite":
+            return frozenset().union(*(Translator._keys(b) for b in s[1]))
         return frozenset(s[1]) if s[0] in ("qty", "minmax", "num") else frozenset()
 
+    @staticmethod
+    def _branches(s: tuple) -> list:
+        """The shapes a value may have: those of the branches of a
+        conditional expression, else the shape itself."""
+        return list(s[1]) if s[0] == "ite" else [s]
+
+    @staticmethod
+    def _merge(shapes: list) -> tuple:
+        out: list = []
+        for s in shapes:
+            for b in Translator._branches(s):
+                if b not in out:
+                    out.append(b)
+        if all(b[0] == "lit" for b in out):
+            return ("lit", tuple(v for b in out for v in b[1]))
+        if len(out) == 1:
+            return out[0]
+        return ("ite", tuple(out))
+
+    def _arith_shape(self, op: str, a: tuple, b: tuple, info: dict) -> tuple:
+        if a[0] == "lit" and b[0] == "lit":
+            vals = []
+            for x in a[1]:
+                for y in b[1]:
+                    try:
+                        if isinstance(x, (bool, str)) or isinstance(y, (bool, str)):
+                            raise TypeError
+                        x, y = Fraction(x), Fraction(y)       # exact, as norms-eval
+                        vals.append(x + y if op == "+" else x - y if op == "-"
+                                    else x * y if op == "*" else x / y)
+                    except Exception:
+                        vals.append(None)
+            return ("arith-lit", tuple(vals))
+        info["raw"].update(self._keys(a) | self._keys(b))
+        return ("num", self._keys(a) | self._keys(b))
+
     def _cond(self, e: Any, scope: dict, info: dict) -> None:
-        s = self._shape(e, scope, info)
-        if s[0] in ("qty",):
-            for k in s[1]:
-                info["consts"].setdefault(k, set()).add(0)       # truth: zero or not
-                info["atoms"].setdefault(k, set()).add(("truth",))
-        elif s[0] in ("num", "minmax"):
-            info["domain"].update(s[1])
+        for s in self._branches(self._shape(e, scope, info)):
+            if s[0] in ("qty",):
+                for k in s[1]:
+                    info["consts"].setdefault(k, set()).add(0)       # truth: zero or not
+                    info["atoms"].setdefault(k, set()).add(("truth",))
+            elif s[0] in ("num", "minmax"):
+                info["domain"].update(s[1])
 
     _FLIP = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!="}
 
@@ -1486,7 +1524,7 @@ class Translator:
         return None
 
     def lin(self, e: Any, scope: dict, fixed: dict, forms: list) -> Any:
-        from .ast_nodes import Comprehension, QuantifiedExpr
+        from .ast_nodes import Comprehension, Conditional, QuantifiedExpr
         if isinstance(e, BoolLiteral):
             return [({}, Fraction(int(e.value)))]
         if isinstance(e, FloatLiteral):
@@ -1558,6 +1596,13 @@ class Translator:
             if e.name == "avg":
                 total = [_lscale(x, Fraction(1, len(elems))) for x in total]
             return total
+        if isinstance(e, Conditional):
+            # the condition decides which branch is the value: its own
+            # comparisons, and the alternatives of both branches
+            self.lin_cond(e.cond, scope, fixed, forms)
+            alts = [x for br in (e.then, e.else_)
+                    for x in (self.lin(br, scope, fixed, forms) or [])]
+            return _ldedupe(alts) or None
         if isinstance(e, (BinaryOp, UnaryOp, QuantifiedExpr)):
             # a condition used as a value: its own comparisons
             self.lin_cond(e, scope, fixed, forms)
