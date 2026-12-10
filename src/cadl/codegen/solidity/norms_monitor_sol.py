@@ -129,8 +129,8 @@ SOLC_CHECKED = ("0.8.24", "0.8.37")
 # and with 200 runs, plus 3 %; tests/test_norms_monitor_targets.py checks
 # them against solc. From cadl 0.3.55 settle and onViolation are in
 # CadlNormsActs (the monitor was 17 250 bytes, CadlNormsActs 12 200).
-RUNTIME_ESTIMATE = {"monitor": 16150, "CadlNormsValues": 7810, "CadlNormsEval": 11670,
-                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 15700,
+RUNTIME_ESTIMATE = {"monitor": 16420, "CadlNormsValues": 7810, "CadlNormsEval": 11670,
+                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 17790,
                     "CadlNormsMulti": 16270}
 
 
@@ -762,6 +762,7 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef,
             terms.append(f"        _pat(tm.sender, {_pat_args(t['sender'])});")
             terms.append(f"        _pat(tm.receiver, {_pat_args(t['receiver'])});")
             terms.extend(f"        tm.args.push({a});" for a in (t["args"] or []))
+            terms.extend(f"        tm.argNames.push({_s(k)});" for k in (t.get("arg_names") or []))
         else:
             root = t.get("expr") or 0
             terms.append(f"        _term({kind}, {_s(t['text'])}, {root}, \"\", false);")
@@ -778,6 +779,8 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef,
             f"{scaled(deadline, 'deadline') if deadline is not None else 0}, "
             f"{str(nd['target']).lower()});")
         norm_lines += _window_lines(ir, nd)
+        if nd.get("limit") is not None:
+            norm_lines.append(f"        d.hasLimit = true; d.limit = {int(nd['limit'])};")
         if nd["bearer"] is not None:
             norm_lines.append("        d.hasBearer = true;")
             norm_lines.append(f"        _pat(d.bearer, {_pat_args(nd['bearer'])});")
@@ -1317,6 +1320,7 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
             terms.append(f"        _pat(tm.sender, {_pat_args(t['sender'])});")
             terms.append(f"        _pat(tm.receiver, {_pat_args(t['receiver'])});")
             terms.extend(f"        tm.args.push({a});" for a in (t["args"] or []))
+            terms.extend(f"        tm.argNames.push({_s(k)});" for k in (t.get("arg_names") or []))
         else:
             root = t.get("expr") or 0
             terms.append(f"        _term({kind}, {_s(t['text'])}, {root}, \"\", false);")
@@ -1359,6 +1363,8 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
                 version_lines.append(f"        _shareContent({pos_of[u][nd['id']]});")
             else:
                 version_lines += _window_lines(s, nd)
+            if nd.get("limit") is not None:
+                version_lines.append(f"        d.hasLimit = true; d.limit = {int(nd['limit'])};")
             if nd["bearer"] is not None:
                 version_lines.append("        d.hasBearer = true;")
                 version_lines.append(f"        _pat(d.bearer, {_pat_args(nd['bearer'])});")

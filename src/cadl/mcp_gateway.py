@@ -262,6 +262,13 @@ class Gateway(EnforcementPoint):
                 return
             self._host_event("unsolicited_response", reason=f"client: {key}")
 
+    def _compared_args(self, name: str) -> set[str]:
+        """The names of the arguments of the tool `name` that some norm
+        compares at the boundary (G.4)."""
+        return {k for c in self.policy["contracts"] for n in c["norms"]
+                if n["name"] == name and n["args"] and n["args"]["kind"] == "named"
+                for k, _item in n["args"]["items"]}
+
     def _call(self, obj: dict) -> None:
         id_ = obj.get("id")
         if "id" not in obj:
@@ -282,6 +289,13 @@ class Gateway(EnforcementPoint):
                                                          "must be an object"))
             return
         m = {"from": self.agent["text"], "to": self.server["text"], "name": name}
+        # The arguments of the call are the named arguments of the message
+        # (G.4). Only those that a norm compares go into the message, and so
+        # into the trace: the others are not recorded.
+        compared = self._compared_args(name)
+        if compared:
+            given = params.get("arguments") or {}
+            m["args"] = {k: v for k, v in given.items() if k in compared}
         # Everything that can fail is done before the decision: the line to
         # send and the digest of the arguments that an approver signs.
         try:

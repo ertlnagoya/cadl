@@ -250,8 +250,18 @@ valid_input if {
 	input.message.name != ""
 	is_object(sender)
 	is_object(receiver)
+	args_ok
 	instances_ok
 }
+
+# message.args, when given, is a list (positional) or an object (named).
+args_ok if not has_args
+
+args_ok if is_array(input.message.args)
+
+args_ok if is_object(input.message.args)
+
+has_args if _ = input.message.args
 
 instances_ok if object.get(input, "instances", null) == null
 
@@ -409,7 +419,99 @@ match_value(n, bindings) := min([
 	ref_match(n.sender, sender, bindings),
 	ref_match(n.receiver, receiver, bindings),
 	ref_match(n.bearer, sender, bindings),
+	args_match(n, bindings),
 ])
+
+# --- Arguments (G.4) -------------------------------------------------------------
+# A literal is compared with the argument of the message; a name with the
+# binding of the contract instance (unknown when it binds none); a message
+# without args is unknown against a norm that compares arguments.
+
+args_match(n, _) := 2 if n.args == null
+
+args_match(n, _) := 1 if {
+	n.args != null
+	not has_args
+}
+
+args_match(n, bindings) := 0 if {
+	n.args != null
+	has_args
+	not args_shape(n.args, input.message.args)
+}
+
+args_match(n, bindings) := min([v |
+	some it in n.args.items
+	v := arg_value(it, input.message.args, bindings)
+]) if {
+	n.args != null
+	has_args
+	args_shape(n.args, input.message.args)
+}
+
+args_shape(spec, got) if {
+	spec.kind == "named"
+	is_object(got)
+}
+
+args_shape(spec, got) if {
+	spec.kind == "list"
+	is_array(got)
+	count(got) == spec.count
+}
+
+arg_value(it, got, _) := 0 if {
+	k := it[0]
+	not has_key(got, k)
+}
+
+arg_value(it, got, _) := 2 if {
+	v := got[it[0]]
+	w := it[1].lit
+	same_value(w, v)
+}
+
+arg_value(it, got, _) := 0 if {
+	v := got[it[0]]
+	w := it[1].lit
+	not same_value(w, v)
+}
+
+arg_value(it, got, bindings) := 1 if {
+	has_key(got, it[0])
+	x := it[1]["var"]
+	b := object.get(bindings, x, null)
+	not is_number(b)
+}
+
+arg_value(it, got, bindings) := 2 if {
+	v := got[it[0]]
+	b := object.get(bindings, it[1]["var"], null)
+	is_number(b)
+	same_value(b, v)
+}
+
+arg_value(it, got, bindings) := 0 if {
+	v := got[it[0]]
+	b := object.get(bindings, it[1]["var"], null)
+	is_number(b)
+	not same_value(b, v)
+}
+
+has_key(got, k) if _ = got[k]
+
+# Equality of F.5: a truth value is not a number.
+same_value(a, b) if {
+	is_boolean(a)
+	is_boolean(b)
+	a == b
+}
+
+same_value(a, b) if {
+	not is_boolean(a)
+	not is_boolean(b)
+	a == b
+}
 
 # --- Messages (G.4) and governed messages (G.5) -------------------------------------
 
@@ -465,6 +567,7 @@ derived_applies contains [c.id, n.id, d.chain] if {
 	d.holder == input.message.from
 	n.name == input.message.name
 	ref_match(n.receiver, receiver, inst.bindings) == 2
+	args_match(n, inst.bindings) == 2
 	norm_in_force(n, inst) == 2
 	is_array(d.chain)
 	count(d.chain) >= 2

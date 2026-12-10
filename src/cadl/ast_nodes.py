@@ -114,6 +114,16 @@ class FunctionCall:
     name: str
     args: list[Expression]
     loc: SourceLocation | None = None
+    # named arguments (name = value), only in the message of a message
+    # event (F.3); None when there are none
+    kwargs: dict[str, Expression] | None = None
+
+
+@dataclass
+class NamedArg:
+    """A named argument while a call is parsed (folded into FunctionCall.kwargs)."""
+    name: str
+    value: Expression
 
 
 @dataclass
@@ -424,6 +434,11 @@ class NormDef:
     deadline_text: str | None = field(default=None, compare=False, repr=False)
     # A `deadline:` that is not a duration, kept as written for `cadl check`.
     invalid_deadline: str | None = None
+    # `limit:` of a permission or prohibition: the number of occurrences of
+    # its content that it allows (N-20); None when absent.
+    limit: int | None = None
+    # A `limit:` that is not an integer of at least 1, kept as written.
+    invalid_limit: str | None = None
     on_violation: NormViolationSpec | None = None
     effects: PowerEffects | None = None
     on_amendment: str = "carry_over"   # "carry_over" | "discharge" | "transform"

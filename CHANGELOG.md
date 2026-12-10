@@ -25,6 +25,54 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   and Solidity monitors where the effective times change it. The
   references, the OPA driver and the EVM driver of the tests moved from
   `tests/` to `cadl/norms_replay.py` and `cadl/norms_evm_driver.py`.
+- Named arguments in the message of a message event (F.3):
+  `HOLDER[i] -> API : ingest(dataset = d)` matches a message whose
+  `args` is an object with `dataset` equal to the value of `d`; the
+  message may have other arguments. Positional arguments still need a
+  list of the same length. A trace message may give `args` as an object.
+- The boundary compares the arguments of a message (G.4); before, it
+  ignored them. A literal is compared with the argument, a bare name
+  with the binding of the contract instance. A name the instance does
+  not bind, or a policy input without `message.args`, matches unknown
+  and is resolved fail-closed. Other arguments are not compared, as
+  before. agents-decide, agents-run, agent-rego and agent-cedar
+  (`context.args`) do this; the MCP gateway passes the `arguments` of
+  `tools/call` as named arguments. The gateway writes to its trace only
+  the arguments that some norm compares.
+- G-14 warns about an argument that the boundary does not compare, and
+  about a name in the arguments that no party binds.
+- Norms extension (Appendix F): `limit: n` on a permission or a
+  prohibition whose content is a message event or an institutional
+  event (N-20). Each matching message and each creation of the event
+  counts while the norm is active (not while it is suspended, and only
+  inside its deadline window). A permission is discharged at the n-th
+  occurrence; a prohibition is violated by the occurrence that makes the
+  count greater than n, so "at most n times" no longer needs a counts-as
+  rule and a quantity. An amendment keeps the count. `cadl norms-eval`,
+  the Python monitor and `cadl agents-run` implement it; at the boundary
+  (G.5) a prohibition with `limit: n` is in force once n allowed
+  messages have matched it, so the (n+1)-th is denied. N-12 and N-13 do
+  not warn about a prohibition with `limit:`. The IR has the key `limit`.
+  The norms monitors of the OPA and Solidity targets evaluate it too,
+  also with versions. `cadl norms-check` keeps the count from 0 to
+  n + 1 for each norm with `limit: n`, and its report says so when n is
+  above 8 (the count multiplies the number of states by up to n + 2).
+  The shared form of the Solidity monitor, the default, leaves out a
+  contract with `limit:` and says so; `--per-instance` generates its
+  monitor.
+- Norms extension (Appendix F): a permission may have `deadline:` (N-4).
+  It becomes `discharged` at the first observation after its deadline,
+  measured from its activation without the time spent suspended; at
+  exactly the deadline it is still active. An amendment whose new
+  deadline is already exceeded discharges it, and `transform:` counts the
+  elapsed time against it. `cadl norms-eval`, the Python monitor
+  (`next_deadline`, `next_check`) and `cadl agents-run` implement it. At
+  the boundary (G.5) the flag of such a permission is false at a message
+  later than the deadline, also before an observation discharges it, and
+  a delegation from it is no longer valid then. The norms monitors of the
+  OPA and Solidity targets evaluate it too, also with versions.
+  `cadl norms-check` models the lapse with the active time of the
+  permission, as for an obligation.
 - Expressions (Appendix A, A.10): the conditional expression
   `if C then A else B`. It binds more loosely than every operator, so an
   operand is written in parentheses (`40 * (if signed then 1 else 0)`);
@@ -89,6 +137,20 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   at the observation that activates it, so it is never judged.
 - `cadl codegen -t agent-cedar` warns about each norm that the Cedar
   policies do not cover (a trigger, an `until:`, a non-static content).
+
+### Changed
+
+- A permission or prohibition of an enforced contract whose message has
+  literal or name arguments now matches only messages with those
+  arguments. Before, G-14 warned that the arguments were not considered.
+- `norms-eval` and the norms monitors of the `python`, `opa` and
+  `solidity` targets evaluate named arguments. `norms-check` translates
+  them: a message with named arguments is in the model with each
+  non-empty choice of the names the message events give, each with one
+  of their values, and counts against the limit of 16 message events.
+  The shared form of the Solidity monitor, the default, leaves out a
+  contract with named arguments and says so; `--per-instance` generates
+  its monitor.
 
 ### Fixed
 

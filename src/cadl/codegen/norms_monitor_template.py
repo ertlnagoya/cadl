@@ -21,6 +21,8 @@ def _decode(data: Any) -> Any:
     classes above. The class is looked up in a fixed table."""
     if isinstance(data, list):
         return [_decode(x) for x in data]
+    if isinstance(data, dict) and "##" in data:
+        return {k: _decode(v) for k, v in data["##"]}
     if isinstance(data, dict):
         cls = _NODE_TYPES[data["#"]]
         return cls(**{k: _decode(v) for k, v in data.items() if k != "#"})
@@ -311,8 +313,8 @@ class NormsMonitor:
 
     def next_deadline(self) -> float | None:
         """The earliest time at which the deadline of an active obligation
-        or the window of an active prohibition is over, or None. This is
-        the deadline itself: an observation at exactly this time is still
+        or permission or the window of an active prohibition is over, or
+        None. This is the deadline itself: an observation at exactly this time is still
         in time, and the monitor judges the deadline at the first
         observation after it (times are compared exactly). To know when to
         observe, use `next_check`."""
@@ -326,8 +328,8 @@ class NormsMonitor:
     def next_check(self) -> float | None:
         """The earliest time stamp at which an observation is certain to
         decide something that now only waits for time: a deadline of an
-        active obligation that has passed, the window of an active
-        prohibition that has closed, or a temporal operator (in an
+        active obligation or permission that has passed, the window of an
+        active prohibition that has closed, or a temporal operator (in an
         ``assume:`` / ``guarantee:`` item or in the content of a norm)
         whose interval is over. None when nothing waits for time, and
         after the end.
@@ -369,11 +371,11 @@ class NormsMonitor:
 
     @staticmethod
     def _timed(eng: Any, t: float) -> list:
-        """The active obligations and prohibitions whose deadline has not
-        yet been found to have passed."""
+        """The active obligations, prohibitions and permissions whose
+        deadline has not yet been found to have passed."""
         return [x for x in eng.norms
                 if x.state == "active" and not x.frozen and x.deadline is not None
-                and x.d.kind in ("obligation", "prohibition")
+                and x.d.kind in ("obligation", "prohibition", "permission")
                 and x.elapsed(t) <= x.deadline]
 
     @classmethod

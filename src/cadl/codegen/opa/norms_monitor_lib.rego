@@ -688,10 +688,25 @@ args_ok(_, term, _) if term.args == null
 
 args_ok(j, term, m) if {
 	term.args != null
+	object.get(term, "arg_names", null) == null
+	is_array(m.args)
 	want := msg_args[j]
 	count(want) == count(m.args)
 	every i, w in want {
 		eq_raw(w, m.args[i]) == true
+	}
+}
+
+# named arguments (F.3): the message has each of them, with an equal value,
+# in an object; it may have others
+args_ok(j, term, m) if {
+	names := object.get(term, "arg_names", null)
+	names != null
+	is_object(m.args)
+	want := msg_args[j]
+	every i, w in want {
+		has(m.args, names[i])
+		eq_raw(w, m.args[names[i]]) == true
 	}
 }
 
@@ -1012,9 +1027,51 @@ content_judge(rec, i, nd) := set_now(rec, "fulfilled") if {
 
 undecided(i, cands) := [k | some k in cands; vk(cval(i, k)) == "D"]
 
-judge_content(rec, i, nd) := content_judge(rec, i, nd) if {
+judge_content(rec, i, nd) := limit_judge(rec, nd) if {
+	rec.state == "active"
+	nd.limit != null
+} else := content_judge(rec, i, nd) if {
 	rec.state == "active"
 	nd.kind in {"obligation", "prohibition"}
+} else := set_now(rec, "discharged") if {
+	# a permission lapses when its deadline has passed (F.5, item 4)
+	rec.state == "active"
+	nd.kind == "permission"
+	nd.deadline != null
+	not is_open(rec, nd)
+} else := rec
+
+# `limit:` (F.5, item 9): each occurrence of the content in the window
+# counts; the count is kept in the record
+occurrences(j) := count(msg_matches[j]) if {
+	model.terms[j].kind == "message"
+	not model.terms[j].error
+} else := count([e | some e in created; e.name == model.terms[j].text]) if {
+	model.terms[j].kind == "event"
+	not model.terms[j].error
+} else := 0
+
+new_occurrences(rec, nd) := occurrences(nd.content) if {
+	is_open(rec, nd)
+} else := 0
+
+limit_judge(rec, nd) := limit_decide(object.union(rec, {"count": object.get(rec, "count", 0) + new_occurrences(rec, nd)}), nd, new_occurrences(rec, nd))
+
+limit_decide(rec, nd, new) := set_now(rec, "violated") if {
+	nd.kind == "prohibition"
+	new > 0
+	rec.count > nd.limit
+} else := set_now(rec, "fulfilled") if {
+	nd.kind == "prohibition"
+	not is_open(rec, nd)
+} else := set_now(rec, "discharged") if {
+	nd.kind == "permission"
+	rec.count >= nd.limit
+} else := set_now(rec, "discharged") if {
+	# a permission lapses when its deadline has passed (F.5, item 4)
+	nd.kind == "permission"
+	nd.deadline != null
+	not is_open(rec, nd)
 } else := rec
 
 judge_until(rec, nd) := set_now(rec, "discharged") if {
@@ -1257,14 +1314,15 @@ ok_of(st) := false if {
 due(rec, nd, tt) := qadd(tt, qmax0(qsub(nd.deadline, elapsed(rec, tt))))
 
 # the times at which the deadlines pass (on the time of the core), of the
-# norms `norms` of the model: those of the active obligations and
-# prohibitions whose deadline has not yet been found to have passed, and
-# those of the suspended ones whose suspension has a period, which pass
-# that long after the period ends (docs/design/suspend-period.md)
+# norms `norms` of the model: those of the active obligations,
+# prohibitions and permissions whose deadline has not yet been found to
+# have passed, and those of the suspended obligations and prohibitions
+# whose suspension has a period, which pass that long after the period
+# ends (docs/design/suspend-period.md)
 dues_of(st, norms) := array.concat([due(st.norms[i], nd, st.t) |
 	some i, nd in norms
 	nd.deadline != null
-	nd.kind in {"obligation", "prohibition"}
+	nd.kind in {"obligation", "prohibition", "permission"}
 	st.norms[i].state == "active"
 	qle(elapsed(st.norms[i], st.t), nd.deadline)
 ], [qadd(st.norms[i].ru, qmax0(qsub(nd.deadline, st.norms[i].before))) |
@@ -1510,12 +1568,13 @@ errs[10] := "a message is an object with from, to, name and optional args" if {
 	is_array(obs.messages)
 	some m in obs.messages
 	not regex.match(_NAME_RE, m.name)
-} else := "'args' of a message must be a list" if {
+} else := "'args' of a message must be a list (positional arguments) or an object (named arguments)" if {
 	not finishing
 	is_array(obs.messages)
 	some m in obs.messages
 	has(m, "args")
 	not is_array(m.args)
+	not is_object(m.args)
 }
 
 errs[11] := "'state' must be a string" if {
