@@ -508,7 +508,9 @@ function mnode(EvalData storage data, uint256 i) view returns (Node memory nd) {
     NodeHead memory h = abi.decode(mread(data, MB_NODE + 256 * i, 256), (NodeHead));
     nd.op = h.op; nd.bop = h.bop; nd.a = h.a; nd.b = h.b; nd.d = h.d; nd.ik = h.ik;
     nd.lit = Val(h.lk, h.ln, "");
-    if ((h.op >= OP_NAME && h.op <= OP_REQ) || h.op == OP_IN || (h.op == OP_LIT && h.lk >= K_T)) {
+    // the else branch of a conditional (OP_ITE) is its one item
+    if ((h.op >= OP_NAME && h.op <= OP_REQ) || h.op == OP_IN || h.op == OP_ITE
+        || (h.op == OP_LIT && h.lk >= K_T)) {
         NodeText memory x = abi.decode(mrec(data, 13, i), (NodeText));
         nd.s1 = x.s1; nd.s2 = x.s2; nd.s3 = x.s3; nd.items = x.items; nd.lit.s = x.ls;
     }

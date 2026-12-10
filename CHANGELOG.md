@@ -25,6 +25,37 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   and Solidity monitors where the effective times change it. The
   references, the OPA driver and the EVM driver of the tests moved from
   `tests/` to `cadl/norms_replay.py` and `cadl/norms_evm_driver.py`.
+- Expressions (Appendix A, A.10): the conditional expression
+  `if C then A else B`. It binds more loosely than every operator, so an
+  operand is written in parentheses (`40 * (if signed then 1 else 0)`);
+  `if`, `then` and `else` are reserved words (A.11). Its value is that of
+  the branch `C` selects, and it has none while `C` has none (F.5).
+  `cadl check` refuses a temporal operator inside it and branches that
+  are literals of different types (N-16). `cadl norms-eval`, the norms
+  monitors of the Python, OPA and Solidity targets (the shared form
+  and the per-instance one), the Python target,
+  the Solidity target's contract code, the predicate evaluator of the
+  unity-csharp target, and the SMT checks of `cadl verify` (`If`)
+  evaluate it. `cadl norms-check` translates it: the condition and both
+  branches are read like the other parts of a predicate. The contract
+  policy of the OPA target leaves such a predicate out as it does a
+  quantifier, with the reason.
+- `cadl assurance-gsn FILE`: an assurance case in GSN that the norms of a
+  model hold. One goal per norm, argued over the interests the norms serve
+  (purpose 0.1) or over the contracts; the evidence comes from
+  `cadl verify`, the JSON reports of `cadl norms-check`, the summary of the
+  behaviour simulator and a decision record. Counter nodes show what the
+  evidence shows against a goal, including the errors of
+  `cadl decisions-verify` (L-1 to L-11), which the decision GSN of
+  cadl-explorer does not show. Output: YAML (the `gsn.yaml` of
+  cadl-robot-town), JSON or DOT.
+- `cadl verify`: assume-guarantee composition. Each assumption of a
+  contract is checked against the guarantees of the other contracts in
+  force with it: discharged (with the contracts that discharge it),
+  contradicted (`FAIL`), or open on the environment (`INFO`). A cycle of
+  contracts that discharge each other's assumptions is a warning. Up to
+  now `verify` checked only that the assumptions and guarantees of
+  contracts that share a party are consistent.
 - The duration unit `d` (a day, 86400 s), wherever a duration is
   accepted, and in the targets.
 - `cadl check` warnings:
@@ -61,6 +92,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `cadl norms-check`: a comparison of a sum (or other `+`, `-`, `*`,
+  `/`) of several quantities is now settled as U as soon as one of them
+  is added with a value that is not a number (F.5). Before, the
+  elimination of F.12 kept the patterns of the other quantities until all
+  of them were added, and refused a sum of three quantities next to a few
+  conditions at the default limit. The vectors found are the same.
 - Solidity target: the per-contract skeletons referred to undeclared
   `actors_<x>.<attr>`, `state.<x>` and functions, and did not compile.
   The values are now `stateUint["..."]` and `stateBool["..."]`, keyed

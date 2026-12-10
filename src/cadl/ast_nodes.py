@@ -141,6 +141,16 @@ class QuantifiedExpr:
 
 
 @dataclass
+class Conditional:
+    """``if cond then then else else_``: the value of `then` when `cond`
+    holds, else that of `else_` (A.10)."""
+    cond: Expression
+    then: Expression
+    else_: Expression
+    loc: SourceLocation | None = None
+
+
+@dataclass
 class Comprehension:
     """Aggregate argument: ``element for variable in domain``."""
     element: Expression
@@ -153,7 +163,7 @@ Expression = Union[
     IntLiteral, FloatLiteral, BoolLiteral, StringLiteral,
     DurationLiteral, DistLiteral, ListLiteral,
     ActorRef, MemberAccess, FunctionCall,
-    BinaryOp, UnaryOp, QuantifiedExpr, Identifier, Comprehension,
+    BinaryOp, UnaryOp, QuantifiedExpr, Identifier, Comprehension, Conditional,
 ]
 
 
