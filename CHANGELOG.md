@@ -21,6 +21,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   OPA and Solidity targets evaluate it too, also with versions.
   `cadl norms-check` models the lapse with the active time of the
   permission, as for an obligation.
+- `cadl assurance-gsn FILE`: an assurance case in GSN that the norms of a
+  model hold. One goal per norm, argued over the interests the norms serve
+  (purpose 0.1) or over the contracts; the evidence comes from
+  `cadl verify`, the JSON reports of `cadl norms-check`, the summary of the
+  behaviour simulator and a decision record. Counter nodes show what the
+  evidence shows against a goal, including the errors of
+  `cadl decisions-verify` (L-1 to L-11), which the decision GSN of
+  cadl-explorer does not show. Output: YAML (the `gsn.yaml` of
+  cadl-robot-town), JSON or DOT.
 - `cadl verify`: assume-guarantee composition. Each assumption of a
   contract is checked against the guarantees of the other contracts in
   force with it: discharged (with the contracts that discharge it),
