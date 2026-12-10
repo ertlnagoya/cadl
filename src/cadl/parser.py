@@ -787,6 +787,10 @@ def _build_norm(data: dict) -> NormDef:
     if deadline_ms is not None and deadline_ms < 0:
         deadline_ms = None
 
+    raw_limit = _get(data, 'limit')
+    limit = (raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool)
+             and raw_limit >= 1 else None)
+
     on_viol_data = _get(data, 'on_violation')
     effects_data = _get(data, 'effects')
 
@@ -818,6 +822,9 @@ def _build_norm(data: dict) -> NormDef:
             if raw_deadline is not None and deadline_ms is None
             else None
         ),
+        limit=limit,
+        invalid_limit=(_value_as_text(raw_limit)
+                       if raw_limit is not None and limit is None else None),
         on_violation=(
             _build_norm_violation(on_viol_data)
             if isinstance(on_viol_data, dict) else None

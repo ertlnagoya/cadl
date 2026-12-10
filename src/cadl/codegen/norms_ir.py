@@ -415,6 +415,7 @@ def build_ir(sos: SoSDefinition, contract: ContractDef) -> dict:
         entry: dict = {
             "id": d.id, "kind": d.kind,
             "deadline": x.deadline,
+            "limit": d.limit,
             "target": d.id in eng.targets,
         }
         try:

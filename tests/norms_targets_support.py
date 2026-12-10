@@ -56,7 +56,7 @@ def _next_deadline(eng, t: float):
         return None
     due = [t + max(x.deadline - x.elapsed(t), 0.0) for x in eng.norms
            if x.state == "active" and not x.frozen and x.deadline is not None
-           and x.d.kind in ("obligation", "prohibition") and x.elapsed(t) <= x.deadline + 1e-9]
+           and x.d.kind in ("obligation", "prohibition", "permission") and x.elapsed(t) <= x.deadline + 1e-9]
     due += _after_periods(eng, t)
     return _round(min(due)) if due else None
 
@@ -231,7 +231,7 @@ def _regime_deadline(eng, o):
     c = o.c
     due = [c + max(x.deadline - x.elapsed(c), 0) for x in eng.norms
            if x.state == "active" and not x.frozen and x.deadline is not None
-           and x.d.kind in ("obligation", "prohibition") and x.elapsed(c) <= x.deadline]
+           and x.d.kind in ("obligation", "prohibition", "permission") and x.elapsed(c) <= x.deadline]
     due += _after_periods(eng, c)
     return _round(min(due) - c + o.t) if due else None
 
