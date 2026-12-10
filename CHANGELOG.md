@@ -16,8 +16,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   py-evm in a separate Python named by `--evm-python` or
   `CADL_EVM_PYTHON`) after every observation. The Solidity monitor is
   the shared form that `cadl codegen` generates by default, one clone
-  per trace. Each trace is `same`,
-  `different` (with the first observation that differs) or `refused`
+  per trace. Each trace is `same`, `different` (with the first
+  observation that differs) or `refused`
   (what the monitor does not take, such as a number with more than six
   decimals for solidity). Contracts with `regimes:` are supported, and
   so are the versions of a run (`--version`, with `--period`, `--origin`
@@ -25,6 +25,24 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   and Solidity monitors where the effective times change it. The
   references, the OPA driver and the EVM driver of the tests moved from
   `tests/` to `cadl/norms_replay.py` and `cadl/norms_evm_driver.py`.
+- The duration unit `d` (a day, 86400 s), wherever a duration is
+  accepted, and in the targets.
+- `cadl check` warnings:
+  - N-17: a norm with a deadline in a contract that a regime suspends.
+    Its deadline stops while the contract is out of force. Also a norm
+    with a deadline that a power suspends and no power resumes.
+  - N-18: an obligation that the end of the instance settles as
+    discharged before its deadline. The end can come from:
+    - a transition on the content of an obligation with a shorter
+      deadline;
+    - the violation of another norm whose `on_violation.transition` is a
+      terminal state (not the obligation's own reparations).
+  - N-19: a power whose content is created only by messages of actors
+    other than its holder.
+  - N-12 across contracts: a permission of one contract and a
+    prohibition of another with the same bearer and content, in
+    contracts that can be in force together.
+  - The rule numbers N-17 to N-19 still need text in Appendix F.
 - `cadl norms-check --norms ID,...` checks a part of the norms of a
   contract, with the norms and counts-as rules on which they depend
   (the norms that move the lifecycle on a violation, the reparations,
