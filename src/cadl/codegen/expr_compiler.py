@@ -104,6 +104,7 @@ def expr_to_python(expr: Expression, ctx: CompilerContext = None) -> str:
             "s": "seconds",
             "min": "minutes",
             "h": "hours",
+            "d": "days",
         }
         unit = unit_map.get(expr.unit, "milliseconds")
         return f"timedelta({unit}={expr.value})"

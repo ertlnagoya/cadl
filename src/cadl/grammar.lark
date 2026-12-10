@@ -103,7 +103,7 @@ _FOR: /for(?![A-Za-z0-9_])/
 _IF: /if(?![A-Za-z0-9_])/
 _THEN: /then(?![A-Za-z0-9_])/
 _ELSE: /else(?![A-Za-z0-9_])/
-DURATION_LIT: /\d+(ms|s|min|h)/
+DURATION_LIT: /\d+(ms|s|min|h|d)/
 STRING: /\"[^\"]*\"/
 
 %import common.INT

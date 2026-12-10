@@ -117,10 +117,10 @@ def _compile_target(target: str) -> str | None:
     except ValueError:
         pass
     # Try as duration (e.g., "30min") — convert to seconds for comparison
-    m2 = re.match(r'(\d+(?:\.\d+)?)(ms|s|min|h)$', val)
+    m2 = re.match(r'(\d+(?:\.\d+)?)(ms|s|min|h|d)$', val)
     if m2:
         amount, unit = float(m2.group(1)), m2.group(2)
-        unit_to_seconds = {"ms": 0.001, "s": 1.0, "min": 60.0, "h": 3600.0}
+        unit_to_seconds = {"ms": 0.001, "s": 1.0, "min": 60.0, "h": 3600.0, "d": 86400.0}
         seconds = amount * unit_to_seconds.get(unit, 1.0)
         return f"value {op} {seconds}"
     return None
