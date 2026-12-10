@@ -141,8 +141,8 @@ namespace {ns} {{
     /// double-quoted strings, bare identifiers (enum-like literals
     /// when unresolved), dotted member access, list literals
     /// ([a, b, c]), the comparison operators &lt;, &lt;=, &gt;, &gt;=,
-    /// ==, !=, the logical operators AND, OR, NOT, and the IN
-    /// operator. Function calls are not supported and cause the whole
+    /// ==, !=, the logical operators AND, OR, NOT, the IN
+    /// operator, and if C then A else B. Function calls are not supported and cause the whole
     /// expression to evaluate to false.
     /// </summary>
     public static class PredicateEvaluator {{
@@ -155,7 +155,7 @@ namespace {ns} {{
                 var toks = Tokenize(expr);
                 if (toks.Count == 0) return false;
                 int i = 0;
-                var v = EvalOr(toks, ref i, world);
+                var v = EvalExpr(toks, ref i, world);
                 return AsBool(v);
             }} catch (Exception) {{
                 return false;
@@ -176,7 +176,7 @@ namespace {ns} {{
             @"(?<NUM>(?:(?<![\\w)\\]""]\\s*)-)?\\d+(?:\\.\\d+)?)" +  // no sign right after an operand
             @"|(?<STR>""[^""]*"")" +
             @"|(?<OP><=|>=|==|!=|<|>)" +
-            @"|(?<KW>AND|OR|NOT|IN|in)" +
+            @"|(?<KW>AND|OR|NOT|IN|in|(?:if|then|else)(?![A-Za-z0-9_]))" +
             @"|(?<LB>\\[)|(?<RB>\\])|(?<LP>\\()|(?<RP>\\))" +
             @"|(?<CO>,)" +
             @"|(?<ID>[A-Za-z_][A-Za-z_0-9]*(?:\\.[A-Za-z_][A-Za-z_0-9]*)*" +
@@ -261,7 +261,7 @@ namespace {ns} {{
             }}
             if (t.Kind == Tk.LP) {{
                 i++;
-                var v = EvalOr(toks, ref i, world);
+                var v = EvalExpr(toks, ref i, world);
                 if (i >= toks.Count || toks[i].Kind != Tk.RP)
                     throw new Exception("missing ')'");
                 i++;
@@ -317,6 +317,26 @@ namespace {ns} {{
                 lhs = AsBool(lhs) && AsBool(rhs);
             }}
             return lhs;
+        }}
+
+        // if C then A else B: binds more loosely than every operator, so
+        // each part extends as far as possible
+        private static object EvalExpr(List<Token> toks, ref int i,
+                                       IDictionary<string, object> world) {{
+            if (!IsKw(toks, i, "if")) return EvalOr(toks, ref i, world);
+            i++;
+            var c = EvalExpr(toks, ref i, world);
+            if (!IsKw(toks, i, "then")) throw new Exception("missing 'then'");
+            i++;
+            var a = EvalExpr(toks, ref i, world);
+            if (!IsKw(toks, i, "else")) throw new Exception("missing 'else'");
+            i++;
+            var b = EvalExpr(toks, ref i, world);
+            return AsBool(c) ? a : b;
+        }}
+
+        private static bool IsKw(List<Token> toks, int i, string kw) {{
+            return i < toks.Count && toks[i].Kind == Tk.Kw && toks[i].Value == kw;
         }}
 
         private static object EvalOr(List<Token> toks, ref int i,
