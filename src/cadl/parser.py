@@ -123,7 +123,7 @@ class ExprTransformer(Transformer):
 
     def duration_lit(self, items):
         s = str(items[0])
-        m = re.match(r"(\d+)(ms|s|min|h)", s)
+        m = re.match(r"(\d+)(ms|s|min|h|d)", s)
         if m:
             return DurationLiteral(value=int(m.group(1)), unit=m.group(2))
         return DurationLiteral(value=0, unit="s")
@@ -548,7 +548,7 @@ def _build_contract(data: dict) -> ContractDef:
 
 # === SoS-DSL extension builders (Appendix E) ===
 
-_DURATION_RE = re.compile(r'^\s*(\d+)\s*(ms|s|min|h)\s*$')
+_DURATION_RE = re.compile(r'^\s*(\d+)\s*(ms|s|min|h|d)\s*$')
 
 
 def _duration_to_ms(value) -> int | None:
@@ -575,6 +575,8 @@ def _duration_to_ms(value) -> int | None:
         return n * 60 * 1000
     if unit == 'h':
         return n * 60 * 60 * 1000
+    if unit == 'd':
+        return n * 24 * 60 * 60 * 1000
     return None
 
 
@@ -674,7 +676,7 @@ def _build_lifecycle(data: dict) -> LifecycleSpec:
 
 
 _SAMPLING_PERIODIC_RE = re.compile(
-    r'^\s*periodic\s*\(\s*(\d+)\s*(ms|s|min|h)\s*\)\s*$'
+    r'^\s*periodic\s*\(\s*(\d+)\s*(ms|s|min|h|d)\s*\)\s*$'
 )
 
 
