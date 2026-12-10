@@ -22,6 +22,7 @@ states at every observation with those of `norms_eval`.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import itertools
 import json
 import os
@@ -108,7 +109,8 @@ def _generation_time() -> None:
         raise NormsCheckTimeout(
             "building the model did not finish within --timeout; the time grows with the "
             "choices of the environment, the instances and the versions: use fewer --members, "
-            "a smaller --domain, a smaller --horizon or a coarser --step")
+            "a smaller --domain, a smaller --horizon or a coarser --step, or check a part "
+            "of the norms with --norms")
 
 _UNIT_MS = {"ms": 1, "s": 1000, "min": 60000, "h": 3600000}
 
@@ -142,12 +144,17 @@ class NormsCheckTimeout(NormsCheckError):
 
 class _IR:
     """Folding constructors of interned expressions: equal expressions are
-    the same object, so that the memo tables below key on identity."""
+    the same object, so that the memo tables below key on identity. Every
+    node keeps a serial number, its order of creation, by which the
+    arguments of AND and OR are sorted: ordering by id() would make the
+    case splits, and so the model, depend on memory addresses."""
 
     def __init__(self, ranges: dict, bools: set) -> None:
         self.ranges = ranges          # int variable -> (lo, hi)
         self.bools = bools            # boolean variables
         self._table: dict = {}
+        self._serial: dict = {}       # id(node) -> order of creation
+        self._size_memo: dict = {}
         self._subst_memo: dict = {}
         self._split_memo: dict = {}
         self.TRUE = self.C(True)
@@ -157,6 +164,7 @@ class _IR:
         got = self._table.get(key)
         if got is None:
             self._table[key] = got = node
+            self._serial[id(node)] = len(self._serial)
         return got
 
     def C(self, v: Any) -> tuple:
@@ -207,7 +215,7 @@ class _IR:
             if i[0] == "not" and (id(i[1]) in ids or (
                     i[1][0] == kind and all(id(z) in ids for z in i[1][1:]))):
                 return self.C(not unit)
-        out.sort(key=id)
+        out.sort(key=lambda i: self._serial[id(i)])
         return self.node(kind, *out)
 
     def AND(self, *xs: tuple) -> tuple:
@@ -316,16 +324,15 @@ class _IR:
         memo[id(e)] = r
         return r
 
-    def size(self, e: tuple, memo: dict | None = None) -> int:
+    def size(self, e: tuple) -> int:
         """The number of nodes of e written as a tree."""
-        if memo is None:
-            memo = {}
+        memo = self._size_memo
         got = memo.get(id(e))
         if got is None:
             if e[0] in ("c", "v"):
                 got = 1
             else:
-                got = 1 + sum(self.size(x, memo) for x in e[1:] if isinstance(x, tuple))
+                got = 1 + sum(self.size(x) for x in e[1:] if isinstance(x, tuple))
             memo[id(e)] = got
         return got
 
@@ -540,6 +547,8 @@ class NormInfo:
     slot: int = -1                     # its variables, the same in every version
     on_amendment: str = "carry_over"
     transform_to: str | None = None
+    suspend_for_ms: int | None = None  # a power: the period of its suspensions (effects.for)
+    suspend_for: int | None = None     # ... in steps
 
     @property
     def judged(self) -> bool:
@@ -1662,6 +1671,7 @@ class Translator:
                          (list(d.effects.suspend), (ACTIVE,), SUSPENDED),
                          (list(d.effects.resume), (SUSPENDED,), ACTIVE),
                          (list(d.effects.discharge), (ACTIVE, SUSPENDED), DISCHARGED)]
+            n.suspend_for_ms = getattr(d.effects, "suspend_for_ms", None)
         n.starts = d.trigger is None and d.id not in self.targets
         try:
             if d.trigger:
@@ -2388,6 +2398,8 @@ class Environment:
                     out.append(n.deadline_ms)
                 if n.content is not None and n.content.kind == "temporal":
                     out.append(n.content.window_ms)
+                if n.suspend_for_ms is not None:
+                    out.append(n.suspend_for_ms)
             for item in tr.items:
                 if item["status"] == "model" and item["term"].kind == "temporal":
                     out.append(item["term"].window_ms)
@@ -2416,6 +2428,8 @@ class Environment:
                     n.deadline = n.deadline_ms // step_ms
                 if n.content is not None and n.content.kind == "temporal":
                     n.content.window = n.content.window_ms // step_ms
+                if n.suspend_for_ms is not None:
+                    n.suspend_for = n.suspend_for_ms // step_ms
             for item in tr.items:
                 if item["status"] == "model" and item["term"].kind == "temporal":
                     item["term"].window = item["term"].window_ms // step_ms
@@ -2424,6 +2438,8 @@ class Environment:
                 if n.judged:
                     d += (n.deadline or 0) + (n.content.window if n.content.kind == "temporal"
                                               else 0) + 2
+                # a suspension with a period: the norm may wait that long
+                d += n.suspend_for or 0
             defaults.append(d)
         default = max(defaults)
         self.horizon = default if horizon is None else horizon
@@ -2572,7 +2588,8 @@ class Environment:
         if count > MAX_CHOICES:
             raise NormsCheckError(
                 f"the environment has {count} distinguishable choices per observation; "
-                f"norms-check 0.1 refuses more than {MAX_CHOICES}")
+                f"norms-check 0.1 refuses more than {MAX_CHOICES}: check a part of the norms "
+                f"with --norms (it keeps only the message events and quantities they read)")
         self.choices: list[Choice] = []
         subsets = [tuple(i for i in range(len(self.atoms)) if mask >> i & 1)
                    for mask in range(2 ** len(self.atoms))]
@@ -4463,6 +4480,11 @@ class NormsModel:
                 judged = n0.judged
                 init = INACTIVE if self.slot_defs[nid][0] is not None else ABSENT
                 self._add(f"st_{n0.stem}", 0, ABSENT, init, f"state of {n0.uid}")
+                cap = self._period_cap(vts, nid)
+                if cap:
+                    self._add(f"sp_{n0.stem}", 0, cap, 0,
+                              f"steps left of the period of the suspension of {n0.uid} "
+                              f"(0: none)")
                 if judged:
                     self._add(f"jn_{n0.stem}", None, None, False,
                               f"{n0.uid} was activated at the last observation")
@@ -4493,8 +4515,21 @@ class NormsModel:
                                 for vts in self.vt for t in vts for it in t.items)
         self._finish_init()
 
+    @staticmethod
+    def _period_cap(trs: list, nid: str) -> int:
+        """The longest period, in steps, of a translated power of `trs`
+        that suspends the norm `nid` (effects.for); 0 when none does."""
+        return max([p.suspend_for for t in trs for p in t.model_norms()
+                    if p.kind == "power" and p.suspend_for
+                    and any(tgt == SUSPENDED and nid in names
+                            for names, _src, tgt in p.effects)], default=0)
+
     def _add_norm(self, tr: Translator, n: NormInfo) -> None:
         self._add(f"st_{n.stem}", 0, 7, INACTIVE, f"state of {n.uid}")
+        cap = self._period_cap([tr], n.id)
+        if cap:
+            self._add(f"sp_{n.stem}", 0, cap, 0,
+                      f"steps left of the period of the suspension of {n.uid} (0: none)")
         if n.judged:
             self._add(f"jn_{n.stem}", None, None, False,
                       f"{n.uid} was activated at the last observation")
@@ -4679,6 +4714,16 @@ class NormsModel:
                 e = ir.V(f"el_{n.stem}")
                 el[n.id] = ir.ITE(ir.AND(ir.EQ(S[n.id], ACTIVE), ir.LE(e, cap)),
                                   ir.ADD(e, 1), e)
+        # the periods of suspensions (effects.for) that end at this
+        # observation: the norm is active again as of this time, before
+        # anything else (F.5, item 7); its active time above did not grow
+        sp: dict = {}
+        for n in slot_norms:
+            if self.has(f"sp_{n.stem}"):
+                v = ir.V(f"sp_{n.stem}")
+                waiting = ir.EQ(S[n.id], SUSPENDED)
+                sp[n.id] = ir.ITE(ir.AND(waiting, ir.NOT(ir.EQ(v, 0))), ir.ADD(v, -1), v)
+                S[n.id] = ir.ITE(ir.AND(waiting, ir.EQ(v, 1)), ir.C(ACTIVE), S[n.id])
         # pending candidates of temporal contents: one more observation
         slots, ht, sf = {}, {}, {}
         for n in pre_norms:
@@ -4786,7 +4831,11 @@ class NormsModel:
                 for names, src, tgt in p.effects:
                     for name in names:
                         if name in S:
-                            S[name] = ir.ITE(ir.AND(cond, ir.IN(S[name], src)), ir.C(tgt), S[name])
+                            applies = ir.AND(cond, ir.IN(S[name], src))
+                            if tgt == SUSPENDED and name in sp:
+                                # the period of this suspension, 0: none
+                                sp[name] = ir.ITE(applies, ir.C(p.suspend_for or 0), sp[name])
+                            S[name] = ir.ITE(applies, ir.C(tgt), S[name])
         # step 3: triggers
         for n in norms:
             if n.trigger is not None:
@@ -4882,6 +4931,8 @@ class NormsModel:
                     out[f"sl_{n.stem}_{a}"] = ir.ITE(final, ir.C(0), x)
                 out[f"ht_{n.stem}"] = ir.AND(ir.NOT(final), ht[n.id])
                 out[f"sf_{n.stem}"] = ir.AND(ir.NOT(final), sf[n.id])
+            if n.id in sp:
+                out[f"sp_{n.stem}"] = ir.ITE(ir.EQ(s, SUSPENDED), sp[n.id], ir.C(0))
             if n.id in ex:
                 out[f"ex_{n.stem}"] = ex[n.id]
             if n.id in rp:
@@ -5927,17 +5978,97 @@ def _parse_domains(items) -> dict:
 def build_model(sos: SoSDefinition, contract_id: str | None = None, bindings=None,
                 members=None, step: str | int | None = None,
                 horizon: int | None = None, domains=None, instances=None,
-                versions=None, starts: str = "any", max_states: int | None = None) -> NormsModel:
+                versions=None, starts: str = "any", max_states: int | None = None,
+                norms=None) -> NormsModel:
     """Translate one contract instance (F.12). `bindings` and `members`
     map names to integers (or are lists of "name=n" texts), `step` is a
     duration text or milliseconds; `max_states` is the limit of the
-    elimination (--max-states, default DEFAULT_MAX_STATES)."""
+    elimination (--max-states, default DEFAULT_MAX_STATES); `norms` (ids,
+    or "a,b" texts) restricts the check to these norms and those they
+    depend on (see slice_contract)."""
     if max_states is not None and not (
             isinstance(max_states, int) and 1 <= max_states <= MAX_STATES_BOUND):
         raise NormsCheckError(f"--max-states must be an integer from 1 to {MAX_STATES_BOUND}")
-    return _build_model(sos, contract_id, bindings, members, step, horizon, domains,
-                        instances, versions, starts,
-                        DEFAULT_MAX_STATES if max_states is None else max_states)
+    info = None
+    if norms:
+        if versions:
+            raise NormsCheckError("--norms cannot be combined with --version: an amendment "
+                                  "may change, add or remove the norms of the slice")
+        if not norms_declared(sos):
+            raise NormsCheckError("the file does not declare 'norms: 0.1' under extensions:")
+        contract = select_contract(sos, contract_id)
+        wanted = [x.strip() for item in norms for x in str(item).split(",") if x.strip()]
+        sliced, info = slice_contract(contract, wanted)
+        sos = dataclasses.replace(sos, contracts=[sliced if c is contract else c
+                                                  for c in sos.contracts])
+        contract_id = contract.id
+    model = _build_model(sos, contract_id, bindings, members, step, horizon, domains,
+                         instances, versions, starts,
+                         DEFAULT_MAX_STATES if max_states is None else max_states)
+    model.slice = info
+    return model
+
+
+def slice_contract(contract: ContractDef, wanted: list) -> tuple:
+    """The contract with only the norms of `wanted` and those on which their
+    answers depend, and the counts-as rules that these read: (contract,
+    {"selected", "kept", "left_out", "rules_left_out"}).
+
+    A norm depends on the norms whose violation activates it as their
+    reparation, on the powers whose effects change it, on its own
+    reparation (the reparation question), and on every norm whose violation
+    moves the lifecycle (on_violation.transition), which may end the
+    instance; it reads the institutional events of the counts-as rules
+    named in its trigger, until: or content, and a rule reads those named
+    in its when: and if:. With these, every trace gives the kept norms the
+    same states in the slice as in the whole contract, so the answers about
+    them, and the conflicts among them, are those of the whole contract;
+    conflicts with a norm left out are not checked. The assume: items are
+    all kept (a failed assumption excuses a violation)."""
+    by_id = {n.id: n for n in contract.norms}
+    unknown = [x for x in wanted if x not in by_id]
+    if unknown:
+        raise NormsCheckError(f"--norms: the contract {contract.id} has no norm "
+                              f"{', '.join(unknown)} (its norms: "
+                              f"{', '.join(by_id) or 'none'})")
+    keep = list(dict.fromkeys(wanted))
+    keep += [n.id for n in contract.norms
+             if n.on_violation and n.on_violation.transition and n.id not in keep]
+    rules: list = []
+
+    def named(name: str, texts) -> bool:
+        pat = re.compile(rf"(?<![\w.]){re.escape(name)}(?![\w])")
+        return any(t and pat.search(t) for t in texts)
+
+    changed = True
+    while changed:
+        changed = False
+        texts = [t for nid in keep for t in (by_id[nid].trigger, by_id[nid].until,
+                                             by_id[nid].content)]
+        texts += [t for r in rules for t in (r.when, r.if_)]
+        for r in contract.counts_as:
+            if r not in rules and r.creates and named(r.creates, texts):
+                rules.append(r)
+                changed = True
+        for n in contract.norms:
+            if n.id in keep:
+                continue
+            ov = n.on_violation
+            effects = n.effects
+            if ((ov and ov.reparation in keep)
+                    or (effects and any(x in keep for x in effects.activate + effects.suspend
+                                        + effects.resume + effects.discharge))
+                    or any(by_id[k].on_violation and by_id[k].on_violation.reparation == n.id
+                           for k in keep)):
+                keep.append(n.id)
+                changed = True
+    kept = [n for n in contract.norms if n.id in keep]
+    info = {"selected": list(dict.fromkeys(wanted)),
+            "kept": [n.id for n in kept],
+            "left_out": [n.id for n in contract.norms if n.id not in keep],
+            "rules_left_out": [r.creates for r in contract.counts_as if r not in rules]}
+    return dataclasses.replace(contract, norms=kept,
+                               counts_as=[r for r in contract.counts_as if r in rules]), info
 
 
 def _build_model(sos: SoSDefinition, contract_id, bindings, members, step, horizon, domains,
@@ -6191,6 +6322,12 @@ def _value(text: str) -> Any:
 
 
 def _parse_prism_output(out: str, count: int) -> list[dict]:
+    if "OutOfMemoryError" in out:
+        raise NormsCheckError(
+            f"PRISM ran out of memory (Java heap "
+            f"{os.environ.get('CADL_PRISM_JAVAMAXMEM') or _java_memory()}): set "
+            f"CADL_PRISM_JAVAMAXMEM (such as 8g) to give it more, use a coarser --step or a "
+            f"smaller --horizon, or check a part of the norms with --norms")
     if "Error:" in out:
         line = next(ln for ln in out.splitlines() if "Error:" in ln)
         raise NormsCheckError(f"PRISM reported an error: {line.strip()}")
@@ -6265,7 +6402,8 @@ def run_prism(prism: str, model_text: str, props: list[str], early_end: bool,
                 f"the model checker did not finish within --timeout (PRISM stopped after "
                 f"{timeout:.0f} s); the time grows with the number of commands (choices per "
                 f"observation) and of reachable states: use a coarser --step, a smaller "
-                f"--horizon or fewer --members") from None
+                f"--horizon or fewer --members, or check a part of the norms "
+                f"with --norms") from None
     out = stdout + stderr
     if proc.returncode != 0 and "Error" not in out:
         raise NormsCheckError(f"PRISM failed (exit status {proc.returncode})")
@@ -6577,7 +6715,8 @@ class _Budget:
                 f"the model checker did not finish within --timeout {self.seconds:g} s; the "
                 f"time grows with the number of commands (choices per observation) and of "
                 f"reachable states: use a coarser --step, a smaller --horizon or fewer "
-                f"--members")
+                f"--members, or check a part of the norms "
+                f"with --norms")
         return left
 
 
@@ -6706,6 +6845,7 @@ def _report_head(model: NormsModel) -> dict:
                if model.multi else []) + late)),
         "conflicts": [],
         "checked": True,
+        "slice": getattr(model, "slice", None),
     }
 
 
@@ -6879,6 +7019,14 @@ def format_text(report: dict) -> str:
     lines.append(f"  model: {report['model']['variables']} variables, "
                  f"{report['model']['commands']} commands"
                  + (f", {st} reachable states" if st else ""))
+    sl = report.get("slice")
+    if sl:
+        added = [n for n in sl["kept"] if n not in sl["selected"]]
+        lines.append(f"  norms: {', '.join(sl['selected'])} (--norms)"
+                     + (f", with {', '.join(added)}, on which they depend" if added else ""))
+        if sl["left_out"]:
+            lines.append(f"  left out: {', '.join(sl['left_out'])} (not checked, and conflicts "
+                         f"with them are not checked)")
     for note in report["notes"]:
         lines.append(f"  note: {note}")
     if not report.get("checked"):
@@ -6966,7 +7114,7 @@ def format_text(report: dict) -> str:
 def check_file(path, contract_id=None, bindings=None, members=None, step=None,
                horizon=None, export_dir=None, prism=None, timeout: float = 600,
                domains=None, instances=None, versions=None, starts: str = "any",
-               max_states: int | None = None) -> dict:
+               max_states: int | None = None, norms=None) -> dict:
     """`cadl norms-check`: build the model of a file, check it, export."""
     import time
     from .norms_eval import load_version
@@ -6975,7 +7123,7 @@ def check_file(path, contract_id=None, bindings=None, members=None, step=None,
     _DEADLINE[0] = start + timeout
     try:
         model = build_model(sos, contract_id, bindings, members, step, horizon, domains,
-                            instances, versions, starts, max_states)
+                            instances, versions, starts, max_states, norms)
     finally:
         _DEADLINE[0] = None
     built = time.monotonic() - start

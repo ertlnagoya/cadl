@@ -54,6 +54,32 @@ def main(argv: list[str] | None = None) -> int:
                                   "monitors of the opa and solidity targets and the code of "
                                   "unity-csharp then follow the version in force that the caller "
                                   "names; may be repeated")
+    codegen_cmd.add_argument("--split-norms", dest="split_norms", choices=["auto", "groups", "off"],
+                             default="auto",
+                             help="solidity: a contract whose norms monitor is estimated above a "
+                                  "limit of the EVM (EIP-170, EIP-3860, EIP-7825) gets one monitor "
+                                  "per part of its norms, the reference-closed groups put together "
+                                  "in as few parts as fit (auto, the default); groups: one monitor "
+                                  "per group always; off: no monitor for such a contract")
+    codegen_cmd.add_argument("--creation-gas-limit", dest="creation_gas_limit", type=int,
+                             default=2 ** 24, metavar="GAS",
+                             help="solidity: the gas that the creation of a norms monitor may "
+                                  "take, by its estimate (default 16777216, the limit of one "
+                                  "transaction of EIP-7825 from the Osaka fork; 0: no limit, for "
+                                  "a network without it)")
+    codegen_cmd.add_argument("--per-instance", dest="shared_model", action="store_false",
+                             help="solidity: each contract instance is one norms monitor that "
+                                  "writes the model of its contract into its own storage (the "
+                                  "form before cadl 0.3.55; simpler to deploy for a contract with "
+                                  "few instances). By default the model is written once, in data "
+                                  "contracts, and each instance is a clone made by "
+                                  "CadlNormsMonitorFactory.create(reporter) (create(reporter, "
+                                  "orchestrator) with regimes or versions), which keeps only its "
+                                  "state")
+    codegen_cmd.add_argument("--shared-model", dest="shared_model", action="store_true",
+                             help="solidity: the shared model, the default (kept for scripts "
+                                  "that name it)")
+    codegen_cmd.set_defaults(shared_model=True)
 
     # agents-decide command
     decide_cmd = subparsers.add_parser(
@@ -622,6 +648,13 @@ def main(argv: list[str] | None = None) -> int:
                           help="Patterns that the elimination of quantities compared with each "
                                "other may keep at one step (F.12; default: 50000, at most "
                                "1000000); a larger group is refused with the limit it hit")
+    nchk_cmd.add_argument("--norms", action="append", default=[], metavar="ID,...",
+                          help="Check only these norms of the contract, with the norms and "
+                               "counts-as rules they depend on (reparations, powers over them, "
+                               "lifecycle moves, the institutional events they read); the "
+                               "answers about them are those of the whole contract, and "
+                               "conflicts with the norms left out are not checked. Not with "
+                               "--version; may be repeated")
     nchk_cmd.add_argument("--timeout", type=float, default=600, metavar="SECONDS",
                           help="Time for all runs of the model checker together; exit status 2 "
                                "when it is exceeded (default: 600)")
@@ -1075,7 +1108,10 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
             return 1
         versions.append(vs)
     try:
-        monitors = {m["contract"]: m for m in norms_monitors(sos, target, versions)}
+        gas_limit = args.creation_gas_limit or None
+        listed = norms_monitors(sos, target, versions, args.split_norms, gas_limit,
+                                args.shared_model)
+        monitors = {m["contract"]: m for m in listed}
     except Exception as e:
         print(f"Code generation error: {e}", file=sys.stderr)
         return 1
@@ -1094,8 +1130,13 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
                   f"operator (norms 0.1) and is not generated (no norms monitor of the "
                   f"{target} target monitors it; the python target does): {text}",
                   file=sys.stderr)
-    for m in monitors.values():
-        if m["text"] is None:
+    for m in listed:
+        if m["text"] is None and "part" in m:
+            print(f"  [WARNING]: contract '{m['contract']}': no norms monitor is generated "
+                  f"for part {m['part']} of its norms ({', '.join(m['norms'])}): "
+                  f"{'; '.join(m['reasons'])}; the python target monitors them "
+                  f"(norms_monitor.py)", file=sys.stderr)
+        elif m["text"] is None:
             print(f"  [WARNING]: contract '{m['contract']}': no norms monitor is generated "
                   f"for the {target} target, so its norms, counts-as rules and items are "
                   f"not monitored ({'; '.join(m['reasons'])}); the python target "
@@ -1103,8 +1144,22 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
         for key, pos, text, reason in m["left_out"]:
             print(f"  [WARNING]: {key} item {pos} of contract '{m['contract']}' is not "
                   f"monitored by {m['file']} ({reason}): {text}", file=sys.stderr)
+    if target == "agent-cedar":
+        from .codegen.agent_policy.cedar_gen import uncovered_norms
+        try:
+            uncovered = uncovered_norms(sos)
+        except Exception:
+            uncovered = []          # generate() reports the error
+        for text in uncovered:
+            print(f"  [WARNING]: {text}", file=sys.stderr)
+        if uncovered:
+            print(f"  [WARNING]: {len(uncovered)} norm(s) are not covered by the Cedar "
+                  f"policies; decide the messages they match with -t agent-rego or cadl "
+                  f"agents-decide, which read the in-force flags from the runtime",
+                  file=sys.stderr)
     try:
-        generate(sos, output_dir, target=target, versions=versions)
+        generate(sos, output_dir, target=target, versions=versions, split=args.split_norms,
+                 creation_gas_limit=gas_limit, shared=args.shared_model)
     except Exception as e:
         print(f"Code generation error: {e}", file=sys.stderr)
         return 1
@@ -1121,11 +1176,26 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
             print(f"  Norms monitor: norms_monitor.py "
                   f"({sum(len(c.norms) for c in sos.contracts)} norm(s), "
                   f"{sum(len(c.counts_as) for c in sos.contracts)} counts-as rule(s))")
-    for m in monitors.values():
-        if m["text"] is not None:
-            c = next(c for c in sos.contracts if c.id == m["contract"])
+    for m in listed:
+        if m["text"] is None:
+            continue
+        # a contract that a later version adds (K.11) is in that version only
+        c = next(c for v in [sos, *versions] for c in v.contracts if c.id == m["contract"])
+        if "part" in m:
+            print(f"  Norms monitor: {m['file']} (contract {m['contract']}, part {m['part']} of "
+                  f"{m['parts']}: {', '.join(m['norms'])})")
+        else:
             print(f"  Norms monitor: {m['file']} ({len(c.norms)} norm(s), "
                   f"{len(c.counts_as)} counts-as rule(s))")
+        if target == "solidity" and m.get("shared"):
+            from .codegen.solidity.norms_monitor_shared import shared_report
+            print(f"    {shared_report(m['text'])}")
+        elif target == "solidity":
+            from .codegen.solidity.norms_monitor_sol import size_report
+            print(f"    {size_report(m['text'])}")
+    if any("part" in m for m in listed):
+        print("  A contract split into parts: give every part the same observations "
+              "(the lifecycle state included); each part decides its own norms")
     return 0
 
 
@@ -1623,7 +1693,7 @@ def _norms_check_run(args: argparse.Namespace) -> int:
                             domains=args.domain,
                             instances=args.instance or args.instances,
                             versions=args.versions, starts=args.starts,
-                            max_states=args.max_states)
+                            max_states=args.max_states, norms=args.norms)
     except NormsEvalError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 2

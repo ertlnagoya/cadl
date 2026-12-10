@@ -73,7 +73,16 @@ def _next_deadline(eng, t: float):
     due = [t + max(x.deadline - x.elapsed(t), 0.0) for x in eng.norms
            if x.state == "active" and not x.frozen and x.deadline is not None
            and x.d.kind in ("obligation", "prohibition") and x.elapsed(t) <= x.deadline + 1e-9]
+    due += _after_periods(eng, t)
     return _round(min(due)) if due else None
+
+
+def _after_periods(eng, t) -> list:
+    """The deadlines of the suspended obligations and prohibitions whose
+    suspension has a period (effects.for): that long after the period."""
+    return [x.resume_at + max(x.deadline - x.elapsed(t), 0) for x in eng.norms
+            if x.state == "suspended" and x.resume_at is not None and not x.frozen
+            and x.deadline is not None and x.d.kind in ("obligation", "prohibition")]
 
 
 def _round(x):
@@ -239,6 +248,7 @@ def _regime_deadline(eng, o):
     due = [c + max(x.deadline - x.elapsed(c), 0) for x in eng.norms
            if x.state == "active" and not x.frozen and x.deadline is not None
            and x.d.kind in ("obligation", "prohibition") and x.elapsed(c) <= x.deadline]
+    due += _after_periods(eng, c)
     return _round(min(due) - c + o.t) if due else None
 
 
@@ -577,14 +587,21 @@ def sol_run_regimes(lines: list, quantities: list) -> dict:
 
 
 def run_evm(compiled: dict, monitor: str, runs: list, tmp: Path, ctor_args: int = 1,
-            ids: bool = False, evm: str | None = None) -> list:
-    libs = ["Monitor.sol:CadlNormsValues", "Monitor.sol:CadlNormsEval",
+            ids: bool = False, evm: str | None = None, shared: dict | None = None) -> list:
+    # the compiled contents and terms of a shared model (CadlNormsCompiled<k>,
+    # CadlNormsTerms<k>), read by CadlNormsEval and CadlNormsActs
+    comp = [c for kind in ("Compiled", "Terms")
+            for c in sorted((c for c in compiled if re.fullmatch(rf"Monitor\.sol:CadlNorms{kind}\d+", c)),
+                            key=lambda c: int(re.search(r"\d+$", c).group()))]
+    libs = ["Monitor.sol:CadlNormsValues", *comp, "Monitor.sol:CadlNormsEval",
             "Monitor.sol:CadlNormsWindows", "Monitor.sol:CadlNormsMulti",
             "Monitor.sol:CadlNormsItems", "Monitor.sol:CadlNormsActs"]
     if "Monitor.sol:CadlNormsVersions" in compiled:
         libs.append("Monitor.sol:CadlNormsVersions")
     job = {"contracts": compiled, "libraries": libs, "monitor": monitor, "runs": runs,
            "ctor_args": ctor_args, "ids": ids}
+    if shared is not None:
+        job["shared"] = shared
     tmp.mkdir(parents=True, exist_ok=True)
     (tmp / "job.json").write_text(json.dumps(job), encoding="utf-8")
     py = evm or evm_python()
@@ -1212,9 +1229,17 @@ def replay_files(cadl_path, trace_paths: list, contract_id: str | None = None,
                 compiled = compile_solidity(m["text"], m["file"], out / "run", solc=solc)
                 conv = sol_run_versions if versions else sol_run_regimes if regimes else sol_run
                 runs = [conv(tr["lines"], ref.get("quantities", [])) for tr, ref in jobs]
-                raw = run_evm(compiled, f"Monitor.sol:{monitor_name(cid)}", runs, out / "run",
+                name = monitor_name(cid)
+                shared = None
+                if m.get("shared"):
+                    # the shared model (the default since 0.3.55): the data
+                    # contracts and the factory, which makes a clone per run
+                    data = sorted((k for k in compiled if k.startswith(f"Monitor.sol:{name}Data")),
+                                  key=lambda k: int(k.rsplit("Data", 1)[1]))
+                    shared = {"data": data, "factory": "Monitor.sol:CadlNormsMonitorFactory"}
+                raw = run_evm(compiled, f"Monitor.sol:{name}", runs, out / "run",
                               ctor_args=2 if regimes or versions else 1, ids=bool(versions),
-                              evm=evm)
+                              evm=evm, shared=shared)
                 got = (sol_results_versions(raw, runs) if versions
                        else sol_results(raw, runs, [n.id for n in contract.norms], skip))
             for (tr, ref), g in zip(jobs, got):

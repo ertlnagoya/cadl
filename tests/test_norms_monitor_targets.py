@@ -43,7 +43,8 @@ from cadl.parser import parse, parse_file
 
 from tests import norms_targets_support as S
 from tests.test_norms_monitor import (
-    _HOSTILE_TRACE, _PAYLOADS, _RICH, _ROBOT, EXAMPLE, RICH, _hostile_sos, _random_trace,
+    _HOSTILE_TRACE, _PAYLOADS, _RICH, _ROBOT, _SUSPEND_FOR, EXAMPLE, RICH, SUSPEND_FOR,
+    _hostile_sos, _random_trace,
 )
 
 ROOT = Path(__file__).parent.parent
@@ -223,7 +224,8 @@ class TestGeneration:
         generate_norms_monitor_rego(sos, sos.contracts[0])
         with pytest.raises(NormsTargetUnsupported, match="EIP-3860"):
             generate_norms_monitor_sol(sos, sos.contracts[0])
-        [m] = norms_monitors(sos, "solidity")
+        # from cadl 0.3.55 such a contract is split (test_norms_monitor_split.py)
+        [m] = norms_monitors(sos, "solidity", split="off", shared=False)
         assert m["text"] is None and "too large" in m["reasons"][0]
 
     def test_solidity_names_the_bare_names_of_temporal_operators(self):
@@ -529,7 +531,8 @@ def test_opa_example_traces(tmp_path):
     assert S.compare(refs, got) == []
 
 
-RANDOM = [("robot_delivery", EXAMPLE, _ROBOT, 20261121), ("rich", RICH, _RICH, 20261122)]
+RANDOM = [("robot_delivery", EXAMPLE, _ROBOT, 20261121), ("rich", RICH, _RICH, 20261122),
+          ("suspend_for", SUSPEND_FOR, _SUSPEND_FOR, 20261207)]
 
 
 def _seen(refs: list) -> dict:
@@ -570,6 +573,8 @@ def test_opa_random_traces(name, path, vocab, seed, tmp_path, monkeypatch):
     assert seen["violations"] and seen["prefix"]
     if name == "rich":
         assert "suspended" in seen["states"] and seen["unauthorised"]
+    if name == "suspend_for":
+        assert "suspended" in seen["states"]
 
 
 @needs_opa
@@ -614,7 +619,7 @@ def test_every_solidity_monitor_compiles_within_the_size_limit(tmp_path):
     seen = 0
     for path in sorted(EXAMPLES.glob("*.cadl")) + [RICH]:
         sos = parse_file(path)
-        for m in norms_monitors(sos, "solidity"):
+        for m in norms_monitors(sos, "solidity", shared=False):
             if m["text"] is None:
                 continue
             compiled = S.compile_solidity(m["text"], m["file"], tmp_path / f"{path.stem}")
@@ -624,12 +629,82 @@ def test_every_solidity_monitor_compiles_within_the_size_limit(tmp_path):
                     assert len(c["bin"]) // 2 <= 49152, (path, name)
             init = len(compiled[f"Monitor.sol:{m['file'][:-4]}"]["bin"]) // 2
             assert init <= estimated_initcode(m["text"]), (path, init)
-            if path == RICH:            # the default of solc, 200 runs: larger code
-                big = S.compile_solidity(m["text"], m["file"], tmp_path / "runs200", runs=200)
-                init = len(big[f"Monitor.sol:{m['file'][:-4]}"]["bin"]) // 2
-                assert init <= estimated_initcode(m["text"]), (path, init)
+            # the default of solc, 200 runs, gives larger code: the estimate
+            # holds for it too (cadl 0.3.55; before, it assumed 1 run)
+            big = S.compile_solidity(m["text"], m["file"], tmp_path / f"{path.stem}-200",
+                                     runs=200)
+            init = len(big[f"Monitor.sol:{m['file'][:-4]}"]["bin"]) // 2
+            assert init <= estimated_initcode(m["text"]), (path, init)
             seen += 1
     assert seen >= 6
+
+
+def test_the_creation_gas_is_checked_against_eip_7825():
+    """cadl 0.3.55: a monitor whose creation is estimated above the gas of
+    one transaction of EIP-7825 (2**24, from Osaka) is refused as too
+    large by `norms_monitors` (and split when it can be, see
+    test_norms_monitor_split.py); the generator checks a limit only when
+    given one, and `creation_gas_limit=None` checks none."""
+    from cadl.codegen.norms_ir import MonitorTooLarge
+    import cadl.codegen.solidity.norms_monitor_sol as M
+    sos = parse_file(EXAMPLE)
+    text = generate_norms_monitor_sol(sos, sos.contracts[0])
+    gas = M.estimated_creation_gas(text)
+    assert 3_000_000 < gas < M.CREATION_GAS_LIMIT == 2 ** 24
+    with pytest.raises(MonitorTooLarge, match="gas given"):
+        generate_norms_monitor_sol(sos, sos.contracts[0], creation_gas_limit=gas - 1)
+    rich = parse_file(RICH)
+    assert M.estimated_creation_gas(generate_norms_monitor_sol(rich, rich.contracts[0])) \
+        > M.CREATION_GAS_LIMIT                       # about 19.6M gas measured
+    with pytest.raises(MonitorTooLarge, match="EIP-7825"):
+        generate_norms_monitor_sol(rich, rich.contracts[0],
+                                   creation_gas_limit=M.CREATION_GAS_LIMIT)
+    parts = norms_monitors(rich, "solidity", shared=False)
+    assert len(parts) >= 2 and all(m["text"] for m in parts)
+    [whole] = norms_monitors(rich, "solidity", creation_gas_limit=None, shared=False)
+    assert whole["text"] is not None and "part" not in whole
+
+
+def test_the_report_gives_the_headroom_of_each_limit():
+    from cadl.codegen.solidity.norms_monitor_sol import (
+        RUNTIME_LIMIT, estimated_initcode, runtime_estimate, size_report,
+    )
+    sos = parse_file(EXAMPLE)
+    text = generate_norms_monitor_sol(sos, sos.contracts[0])
+    line = size_report(text)
+    rt = runtime_estimate(text)["monitor"]
+    assert f"runtime code {rt} B of {RUNTIME_LIMIT} (EIP-170, headroom {RUNTIME_LIMIT - rt} B)" in line
+    assert f"creation code {estimated_initcode(text)} B of 49152" in line
+    assert "of 16.78M (EIP-7825, headroom" in line
+
+
+@needs_evm
+@pytest.mark.parametrize("runs", [1, 200])
+def test_evm_creation_gas_is_below_the_estimate(runs, tmp_path):
+    """The gas of the creation of a monitor (plain, with regimes, with
+    versions) is below `estimated_creation_gas`, with 1 and 200 runs."""
+    from cadl.codegen.solidity.norms_monitor_sol import estimated_creation_gas
+    v1, v2 = EXAMPLES / "amendment_norms_v1.cadl", EXAMPLES / "amendment_norms_v2.cadl"
+    cases = [(parse_file(EXAMPLE), []), (parse_file(RICH), []),
+             (parse_file(v2), [parse_file(v1)])]
+    for k, (sos, versions) in enumerate(cases):
+        for m in norms_monitors(sos, "solidity", versions, creation_gas_limit=None, shared=False):
+            if m["text"] is None:
+                continue
+            name = m["file"][:-4]
+            compiled = S.compile_solidity(m["text"], name, tmp_path / f"c{k}", runs=runs)
+            nargs = 2 if " is CadlNormsMonitorVersions {" in m["text"] else 1
+            S.run_evm(compiled, f"Monitor.sol:{name}", [], tmp_path / f"e{k}", ctor_args=nargs)
+            gas = S.deployment(tmp_path / f"e{k}")["gas"]
+            assert gas <= estimated_creation_gas(m["text"]), (k, name, gas)
+            assert gas >= 0.7 * estimated_creation_gas(m["text"]), (k, name, gas)
+
+
+def test_the_size_refusal_names_the_runs_and_the_ways_out():
+    from cadl.codegen.solidity.norms_monitor_sol import _too_large
+    text = _too_large(53234)
+    assert "53234 bytes" in text and "1 to 200 optimizer runs" in text
+    assert "split the norms of the contract" in text and "python target" in text
 
 
 def _evm(sos, traces: list, tmp: Path, skip: set = frozenset()) -> tuple:
@@ -959,7 +1034,8 @@ def test_evm_gas_of_a_temporal_content_is_bounded(tmp_path):
     """gas2 of the review: a prohibition with content throughout(1000s, ...)
     at one observation per second. Each observation adds a candidate; the
     cost of an observation stays the same (it grew by 4 x 10^4 gas per
-    candidate before)."""
+    candidate before). The first observation, with its new storage words
+    and the commitment of the call, costs about 0.52M."""
     sos = _small("      norms:\n        - {id: p, kind: prohibition, bearer: A, "
                  "content: \"throughout(1000s, A.x >= 0)\"}\n")
     contract = sos.contracts[0]
@@ -970,7 +1046,7 @@ def test_evm_gas_of_a_temporal_content_is_bounded(tmp_path):
     run["steps"] = [s for s in run["steps"] if "finish" not in s]
     [raw] = S.run_evm(compiled, f"Monitor.sol:{monitor_name(contract.id)}", [run], tmp_path)
     gas = [r["gas"] for r in raw]
-    assert max(gas[20:]) < 1.05 * min(gas[20:]) and max(gas) < 500_000, (min(gas), max(gas))
+    assert max(gas[20:]) < 1.05 * min(gas[20:]) and max(gas) < 560_000, (min(gas), max(gas))
 
 
 # === NOT until, comparisons and two temporal operators (Solidity) ====================
@@ -1670,3 +1746,65 @@ def test_runtime_estimate_is_above_solc(tmp_path):
             short = name.split(":")[1]
             key = "monitor" if short == "CNormsMonitor" else short
             assert c["runtime"] <= RUNTIME_ESTIMATE[key] <= RUNTIME_LIMIT, (runs, short)
+
+
+@needs_solc
+def test_runtime_estimate_of_a_monitor_with_versions_is_above_solc(tmp_path):
+    """As above for the monitor with versions and its libraries
+    (`runtime_estimate`, cadl 0.3.55)."""
+    from cadl.codegen.solidity.norms_monitor_sol import RUNTIME_LIMIT, runtime_estimate
+    v1, v2 = EXAMPLES / "amendment_norms_v1.cadl", EXAMPLES / "amendment_norms_v2.cadl"
+    [m] = norms_monitors(parse_file(v2), "solidity", [parse_file(v1)], shared=False)
+    assert m["text"] is not None, m["reasons"]
+    estimate = runtime_estimate(m["text"])
+    for runs in (1, 200):
+        compiled = S.compile_solidity(m["text"], m["file"], tmp_path / str(runs), runs=runs)
+        for name, c in compiled.items():
+            if not c["bin"]:
+                continue
+            short = name.split(":")[1]
+            key = "monitor" if short.endswith("NormsMonitor") else short
+            assert c["runtime"] <= estimate[key] <= RUNTIME_LIMIT, (runs, short)
+
+
+def _hex(x) -> str:
+    x = x if isinstance(x, str) else x.hex()
+    return "0x" + x.removeprefix("0x")
+
+
+@needs_evm
+def test_evm_commits_to_every_call_and_the_state_after_it(tmp_path):
+    """cadl 0.3.55: every call of the reporter appends to a chain of
+    commitments, c_k = keccak256(abi.encode(c_(k-1), keccak256(calldata),
+    state)), emitted as Commitment. The same calls give the same chain; a
+    trace that differs from some observation on keeps the chain before it."""
+    sos = parse_file(EXAMPLE)
+    contract = sos.contracts[0]
+    lines = _ex_traces()[0]
+    other = list(lines)
+    rec = json.loads(other[-1])
+    rec["t"] = rec["t"] + 1
+    other[-1] = json.dumps(rec)
+    runs = [S.sol_run(x, []) for x in (lines, lines, other)]
+    compiled = S.compile_solidity(generate_norms_monitor_sol(sos, contract),
+                                  monitor_name(contract.id), tmp_path)
+    key = f"Monitor.sol:{monitor_name(contract.id)}"
+    raw = S.run_evm(compiled, key, runs, tmp_path)
+    chains = []
+    for results in raw:
+        logs = [[_hex(v) if k else v for k, v in enumerate(vals)]
+                for r in results for name, vals in r["logs"] if name == "Commitment"]
+        # one commitment per observation (and finish); begin() made the first
+        assert len(logs) == len(results)
+        assert [x[0] for x in logs] == list(range(2, len(results) + 2))
+        chains.append(logs)
+    assert chains[0] == chains[1]
+    n = len(chains[0])
+    assert chains[2][:n - 2] == chains[0][:n - 2] and chains[2][-1] != chains[0][-1]
+    # recompute the inputs from the calls and each link from its parts
+    calls = [["observe", st["observe"]] if "observe" in st else ["finish", []]
+             for st in runs[0]["steps"]]
+    links = [[chains[0][k - 1][3], x[1], x[2]] for k, x in enumerate(chains[0]) if k > 0]
+    got = S.commitment_hashes(compiled[key]["abi"], calls, links, tmp_path / "chain")
+    assert got["inputs"] == [x[1] for x in chains[0]]
+    assert got["links"] == [x[3] for x in chains[0][1:]]

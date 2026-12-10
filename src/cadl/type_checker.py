@@ -316,6 +316,8 @@ class TypeChecker:
         self._check_protocols(sos)
         self._check_transitions(sos)
         self._check_regime_bindings(sos)
+        if self.norms_declared:
+            self._check_duties_triggered_by_the_end(sos)
         self._check_algorithms(sos)
         self._check_metrics(sos)
         self._check_codegen(sos)
@@ -1106,6 +1108,25 @@ class TypeChecker:
                     )
             if norm.effects is not None:
                 eff = norm.effects
+                # N-5: the period of a suspension (docs/design/suspend-period.md)
+                # and the keys of effects:.
+                for key in eff.unknown_keys:
+                    self.result.add_error(
+                        f"effects of the {where} has the key '{key}'; the keys are "
+                        f"activate, suspend, resume, discharge and for (N-5)", norm.loc,
+                    )
+                if eff.invalid_for is not None:
+                    self.result.add_error(
+                        f"effects.for of the {where} is '{eff.invalid_for}', which is not "
+                        f"a positive duration; write it as 500ms, 30s, 15min or 72h, or "
+                        f"as a positive whole number of seconds (N-5)", norm.loc,
+                    )
+                if ((eff.suspend_for_ms is not None or eff.invalid_for is not None)
+                        and not eff.suspend):
+                    self.result.add_error(
+                        f"effects.for of the {where} gives the period of a suspension, "
+                        f"but the power suspends no norm (effects.suspend) (N-5)", norm.loc,
+                    )
                 for effect, names in (("activate", eff.activate), ("suspend", eff.suspend),
                                       ("resume", eff.resume), ("discharge", eff.discharge)):
                     for name in names:
@@ -2424,6 +2445,32 @@ class TypeChecker:
                 "processor; it is kept as written and passed on by `cadl sim-ir`",
                 sos.loc,
             )
+
+    def _check_duties_triggered_by_the_end(self, sos: SoSDefinition) -> None:
+        """Warn about an obligation with a deadline whose trigger is the event
+        of a lifecycle transition to a terminal state: the instance ends at
+        the observation that activates the obligation, which is discharged
+        there and never judged (cadl 0.3.55; before, only a run showed it)."""
+        def norm(text):
+            return " ".join((text or "").split())
+
+        for c in sos.contracts:
+            lc = c.lifecycle
+            if lc is None or not lc.terminal:
+                continue
+            ending = {norm(t.on): t.to_state for t in lc.transitions
+                      if t.to_state in lc.terminal and t.on}
+            for n in c.norms:
+                if n.kind != "obligation" or not n.deadline_ms or not n.trigger:
+                    continue
+                if norm(n.trigger) in ending:
+                    self.result.add_warning(
+                        f"The obligation '{n.id}' of contract '{c.id}' is triggered by "
+                        f"'{norm(n.trigger)}', which also moves the instance to the terminal "
+                        f"state {ending[norm(n.trigger)]}: the instance ends at the "
+                        f"observation that activates the obligation, which is discharged "
+                        f"there and never judged", n.loc,
+                    )
 
 
 def type_check(sos: SoSDefinition) -> TypeCheckResult:

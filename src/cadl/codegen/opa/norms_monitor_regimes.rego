@@ -189,13 +189,7 @@ with_trace_t(r, tt) := w_set(r, {
 # next_deadline of the core, on the clock, as a time of the trace
 w_next_deadline(st, off) := qf(qadd(first, off)) if {
 	not st.ended
-	dues := [due(st.norms[i], nd, st.t) |
-		some i, nd in model.norms
-		nd.deadline != null
-		nd.kind in {"obligation", "prohibition"}
-		st.norms[i].state == "active"
-		qle(elapsed(st.norms[i], st.t), nd.deadline)
-	]
+	dues := dues_of(st, model.norms)
 	some first in dues
 	every d in dues {
 		qle(first, d)
