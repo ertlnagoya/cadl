@@ -201,6 +201,8 @@ def _message_args(text: str):
     try:
         from .parser import parse_expr
         call = parse_expr(raw.strip())
+        if isinstance(call, FunctionCall) and call.kwargs:
+            raise ValueError            # named arguments: compared as text
         if isinstance(call, FunctionCall):
             vals = []
             for a in call.args:
@@ -937,7 +939,8 @@ class TypeChecker:
                 f"occurs (N-16): {message}", loc,
             )
         else:
-            for arg in getattr(msg, "args", None) or []:
+            for arg in list(getattr(msg, "args", None) or []) + list(
+                    (getattr(msg, "kwargs", None) or {}).values()):
                 reason = _Evaluator.unsupported(arg, False, None, self._declared_actors())
                 if reason:
                     self.result.add_error(
@@ -1720,7 +1723,7 @@ class TypeChecker:
         """G-4 to G-19 for one contract."""
         from .agents import (
             ENFORCEMENT_DEFAULTS, ENFORCEMENT_POINTS, HOLD_EVENTS,
-            norm_message, parse_message_event, parse_ref, ref_text,
+            ignored_args, message_arg_items, norm_message, parse_message_event, parse_ref, ref_text,
         )
         enf = contract.enforcement
         enforced = enf is not None
@@ -1793,12 +1796,31 @@ class TypeChecker:
                             f"sender must be textually equal to its bearer "
                             f"'{norm.bearer}' (G-6)", norm.loc,
                         )
-                    # G-14 (b)
-                    if msg.has_args:
+                    # G-14 (b): arguments that the boundary cannot compare
+                    ignored = ignored_args(msg.text) if msg.has_args else []
+                    if ignored:
                         self.result.add_warning(
                             f"The message event content of the {where} has "
-                            f"arguments, which are not considered at the boundary "
-                            f"(G-14)", norm.loc,
+                            f"the argument{'s' if len(ignored) > 1 else ''} "
+                            f"{', '.join(ignored)}, which "
+                            f"{'are' if len(ignored) > 1 else 'is'} not considered at the "
+                            f"boundary: only a literal or a name that the contract "
+                            f"instance binds is compared (G-14)", norm.loc,
+                        )
+                    # G-14 (c): a name of the arguments that no party binds
+                    spec = message_arg_items(msg.text) if msg.has_args else None
+                    party_vars = {p.index for p in contract.parties if isinstance(p.index, str) and p.index != "*"}
+                    names = sorted({it["var"] for _k, it in (spec or {}).get("items", [])
+                                    if "var" in it} - party_vars)
+                    if names:
+                        self.result.add_warning(
+                            f"The message event content of the {where} compares the "
+                            f"argument{'s' if len(names) > 1 else ''} {', '.join(names)} "
+                            f"with the binding{'s' if len(names) > 1 else ''} of the "
+                            f"contract instance, which no party binds; at the boundary a "
+                            f"contract instance that does not bind "
+                            f"{'them' if len(names) > 1 else 'it'} matches unknown, "
+                            f"resolved fail-closed (G-14)", norm.loc,
                         )
             # G-9: the names of the hold events are reserved.
             if enforced and norm.id in HOLD_EVENTS:

@@ -114,6 +114,16 @@ class FunctionCall:
     name: str
     args: list[Expression]
     loc: SourceLocation | None = None
+    # named arguments (name = value), only in the message of a message
+    # event (F.3); None when there are none
+    kwargs: dict[str, Expression] | None = None
+
+
+@dataclass
+class NamedArg:
+    """A named argument while a call is parsed (folded into FunctionCall.kwargs)."""
+    name: str
+    value: Expression
 
 
 @dataclass
