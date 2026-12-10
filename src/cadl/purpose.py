@@ -697,3 +697,18 @@ def ir(sos: SoSDefinition) -> Optional[dict]:
             for n in m.norms.values()
         },
     }
+
+
+def norm_purposes(sos: SoSDefinition) -> dict:
+    """``{contract id: {norm id: {"serves": [...], "basis": [...]}}}``: the
+    interests and the basis of every norm as the IR gives them (M.9), for
+    a runtime that writes a verdict of a norm to a trace. Empty when the
+    extension is not active or the file has an error of it."""
+    r = ir(sos)
+    if r is None:
+        return {}
+    out: dict = {}
+    for nid, n in r["norms"].items():
+        out.setdefault(n["contract"], {})[nid] = {
+            "serves": list(n["serves"]), "basis": [dict(b) for b in n["basis"]]}
+    return out

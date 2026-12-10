@@ -153,7 +153,8 @@ def _previous(sos: SoSDefinition) -> str:
     if a.previous is not None:
         return f"version {a.previous}"
     (form, v), = a.effective.items()
-    return (f"the version before it (it gives no previous: and takes effect at {form} {v}, "
+    when = f"period {v}" if form == "period" else f"{v}"
+    return (f"the version before it (it gives no previous: and takes effect at {when}, "
             f"so it may be a later version of a run, K.11; if it is the first version, "
             f"declare effective: {{ period: 1 }} or leave effective: out)")
 

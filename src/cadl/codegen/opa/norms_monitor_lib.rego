@@ -1052,12 +1052,13 @@ rep_earlier(vp, r) if {
 	model.norms[v].reparation == r
 }
 
-violation_rec(v, activated, transition) := {
+# with the interests and the basis of the norm (purpose 0.1, Appendix M, M.9)
+violation_rec(v, activated, transition) := object.union({
 	"t": t, "norm": model.norms[v].id, "severity": model.norms[v].severity,
 	"verdict": N3[v].verdict, "sanction": model.norms[v].sanction,
 	"reparation": model.norms[v].reparation_id, "reparation_activated": activated,
 	"transition": transition,
-}
+}, model.norms[v].purpose)
 
 transition_of(v) := model.norms[v].transition if {
 	model.norms[v].transition != null
@@ -1124,11 +1125,11 @@ settle(rec, nd, tt, k, fa) := rec if {
 
 settled(norms, tt, k, fa) := [settle(norms[i], nd, tt, k, fa) | some i, nd in model.norms]
 
-late_violations(before, after, tt) := [{
+late_violations(before, after, tt) := [object.union({
 	"t": qf(tt), "norm": nd.id, "severity": nd.severity, "verdict": after[i].verdict,
 	"sanction": nd.sanction, "reparation": nd.reparation_id,
 	"reparation_activated": false, "transition": null,
-} |
+}, nd.purpose) |
 	some i, nd in model.norms
 	after[i].state == "violated"
 	before[i].state != "violated"
