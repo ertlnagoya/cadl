@@ -459,3 +459,55 @@ def test_shared_model_leaves_out_limit():
     assert r["text"] is None
     assert r["reasons"] == ["may_use: the shared model does not hold limit:; the monitor "
                             "per instance (--per-instance) evaluates it"]
+
+
+# --- limit: and a deadline on a permission (#124) -----------------------------------
+
+MAY_BY = MAY.replace("limit: 2", "limit: 2\n  deadline: 6s")
+
+
+def test_a_permission_with_a_limit_lapses_at_its_deadline():
+    r = run(MAY_BY, [{"t": 0}, {"t": 1, "messages": [msg("D", "R[1]", "issue")]},
+                     use(2), {"t": 8}, use(9)])
+    hist, reason = state(r, "may_use")
+    assert hist == [(1, "active"), (8, "discharged")]
+    assert reason.startswith("deadline of 6s passed")
+
+
+def test_a_permission_with_a_deadline_is_discharged_at_the_limit():
+    r = run(MAY_BY, [{"t": 0}, {"t": 1, "messages": [msg("D", "R[1]", "issue")]},
+                     use(2), use(3)])
+    assert state(r, "may_use") == ([(1, "active"), (3, "discharged")],
+                                   "limit of 2 reached: content occurred 2 times")
+
+
+MIXED_BY = MIXED.replace(MAY, MAY_BY)
+
+
+@needs_opa
+def test_opa_permission_with_a_limit_and_a_deadline(tmp_path):
+    sos = make_sos(MIXED_BY)
+    traces = _traces(7, 50)
+    refs = [S.reference(sos, lines) for lines in traces]
+    got = S.run_opa(generate_norms_monitor_rego(sos, sos.contracts[0]),
+                    monitor_package("C"), traces, refs, tmp_path)
+    assert S.compare(refs, got) == []
+
+
+@needs_evm
+def test_solidity_permission_with_a_limit_and_a_deadline(tmp_path):
+    sos = make_sos(MIXED_BY)
+    c = sos.contracts[0]
+    traces = _traces(9, 12)
+    refs = [S.reference(sos, lines) for lines in traces]
+    compiled = S.compile_solidity(generate_norms_monitor_sol(sos, c), monitor_name(c.id),
+                                  tmp_path)
+    runs = [S.sol_run(lines, r.get("quantities", [])) for lines, r in zip(traces, refs)]
+    raw = S.run_evm(compiled, f"Monitor.sol:{monitor_name(c.id)}", runs, tmp_path)
+    got = S.sol_results(raw, runs, [n.id for n in c.norms])
+    assert S.compare(refs, got) == []
+
+
+def test_norms_check_permission_with_a_limit_and_a_deadline():
+    model = build_model(make_sos(MIXED_BY), "C", bindings=["i=1"])
+    assert ("may_use", "discharged") in _differential(model, 11)

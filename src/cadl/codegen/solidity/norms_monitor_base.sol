@@ -2124,14 +2124,18 @@ library CadlNormsActs {
         }
     }
 
-    /// Step 4 for a norm in force with `limit:` or `until:` at observation
-    /// n: first the content of an active norm with `limit:`, then the
-    /// `until:`. True when the norm is violated. In the library, so that
+    /// Step 4 for a norm in force with `limit:`, a permission with a
+    /// deadline, or a norm with `until:` at observation n: first the
+    /// content of an active norm with `limit:`, then the deadline of an
+    /// active permission (it lapses when the deadline has passed, F.5,
+    /// item 4), then the `until:`. True when the norm is violated. In the library, so that
     /// the runtime code of a monitor with versions and regimes stays
     /// within EIP-170.
     function judgeRest(Monitor storage m, uint256 i, uint256 n, int256 t, Msg[] calldata msgs, Ev[] memory created) public returns (bool v) {
         NormDef storage d = m.normDefs[i];
         if (m.recs[i].state == ACTIVE && d.hasLimit) v = judgeLimit(m, i, n, t, msgs, created);
+        if (m.recs[i].state == ACTIVE && d.kind == PERMISSION && d.hasDeadline
+            && elapsed(m, i, t) > d.deadline) setSt(m, i, DISCHARGED, n, t);
         uint8 st = m.recs[i].state;
         if ((st == ACTIVE || st == SUSPENDED) && d.until >= 0 && occurs(m, uint256(d.until), n, msgs, created)) {
             setSt(m, i, DISCHARGED, n, t);
@@ -2538,14 +2542,14 @@ abstract contract CadlNormsMonitorBase {
         return true;
     }
 
-    /// The earliest deadline of an active obligation or prohibition
-    /// (seconds * SCALE); has is false when there is none.
+    /// The earliest deadline of an active obligation, prohibition or
+    /// permission (seconds * SCALE); has is false when there is none.
     function nextDeadline() external view returns (bool has, int256 due) {
         if (m.ended || m.observations == 0) return (false, 0);
         for (uint256 i = 0; i < m.normDefs.length; i++) {
             NormDef storage d = m.normDefs[i];
             NormRec storage r = m.recs[i];
-            if (!d.hasDeadline || r.state != ACTIVE || (d.kind != OBLIGATION && d.kind != PROHIBITION)) continue;
+            if (!d.hasDeadline || r.state != ACTIVE || d.kind == POWER) continue;
             int256 el = elapsed(m, i, m.lastT);
             if (el > d.deadline) continue;
             int256 at_ = m.lastT + d.deadline - el;
@@ -2607,7 +2611,7 @@ abstract contract CadlNormsMonitorBase {
             if (m.recs[i].state == ACTIVE && !d.hasLimit && (d.kind == OBLIGATION || d.kind == PROHIBITION)
                 && judgeNorm(i, n, t, msgs, created)) buf[c++] = i;
             uint8 st = m.recs[i].state;
-            if ((st == ACTIVE || st == SUSPENDED) && (d.until >= 0 || d.hasLimit)
+            if ((st == ACTIVE || st == SUSPENDED) && (d.until >= 0 || d.hasLimit || (d.kind == PERMISSION && d.hasDeadline))
                 && CadlNormsActs.judgeRest(m, i, n, t, msgs, created)) buf[c++] = i;
         }
         violated = new uint256[](c);

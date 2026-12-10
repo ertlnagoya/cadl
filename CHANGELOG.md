@@ -27,6 +27,19 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   The shared form of the Solidity monitor, the default, leaves out a
   contract with `limit:` and says so; `--per-instance` generates its
   monitor.
+- Norms extension (Appendix F): a permission may have `deadline:` (N-4).
+  It becomes `discharged` at the first observation after its deadline,
+  measured from its activation without the time spent suspended; at
+  exactly the deadline it is still active. An amendment whose new
+  deadline is already exceeded discharges it, and `transform:` counts the
+  elapsed time against it. `cadl norms-eval`, the Python monitor
+  (`next_deadline`, `next_check`) and `cadl agents-run` implement it. At
+  the boundary (G.5) the flag of such a permission is false at a message
+  later than the deadline, also before an observation discharges it, and
+  a delegation from it is no longer valid then. The norms monitors of the
+  OPA and Solidity targets evaluate it too, also with versions.
+  `cadl norms-check` models the lapse with the active time of the
+  permission, as for an obligation.
 - Expressions (Appendix A, A.10): the conditional expression
   `if C then A else B`. It binds more loosely than every operator, so an
   operand is written in parentheses (`40 * (if signed then 1 else 0)`);

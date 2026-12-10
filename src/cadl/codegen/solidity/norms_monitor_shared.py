@@ -1348,7 +1348,7 @@ def shared_base(base: str) -> str:
     t = _one(t, "        if (m.recs[i].state == ACTIVE && d.hasLimit) v = judgeLimit(m, i, n, t, msgs, created);\n", "")
     t = _one(t, "if (m.recs[i].state == ACTIVE && !d.hasLimit && (d.kind == OBLIGATION",
              "if (m.recs[i].state == ACTIVE && (d.kind == OBLIGATION")
-    t = _one(t, "(d.until >= 0 || d.hasLimit)", "d.until >= 0")
+    t = _one(t, "(d.until >= 0 || d.hasLimit || (d.kind", "(d.until >= 0 || (d.kind")
     # the filling of the model by the constructor gives way to the instance
     i = t.index("    // =========================================================================\n"
                 "    // Filling the model")
