@@ -19,7 +19,7 @@ from fractions import Fraction
 
 from .norms_eval import NormsEvalError, _deadline, _targets_of
 
-_FIELDS = ("bearer", "counterparty", "trigger", "until", "on_violation", "effects",
+_FIELDS = ("bearer", "counterparty", "trigger", "until", "limit", "on_violation", "effects",
            "on_amendment", "transform_to")
 
 

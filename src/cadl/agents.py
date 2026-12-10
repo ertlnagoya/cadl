@@ -162,7 +162,7 @@ def is_static(contract: ContractDef, norm: NormDef) -> bool:
     if not takes_part(contract, norm):
         return False
     if norm.trigger or norm.until or norm.deadline_ms is not None \
-            or norm.invalid_deadline is not None:
+            or norm.invalid_deadline is not None or norm.limit is not None:
         return False
     for other in contract.norms:
         eff = other.effects

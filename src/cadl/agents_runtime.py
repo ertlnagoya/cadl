@@ -881,6 +881,10 @@ class _BoundaryEngine(_Engine):
             names = [q for t in open_ for q in self.missing(t, last)]
             self.pending[nid] = (key, text, list(dict.fromkeys(names)))
             return None
+        if norm.state == "active" and kind == "prohibition" and norm.limit is not None:
+            # limit: the prohibition applies to the message that would be
+            # an occurrence beyond the limit (G.5)
+            return norm.count >= norm.limit
         if norm.state == "active":
             return True
         if norm.d.kind == "prohibition" and norm.state == "violated":

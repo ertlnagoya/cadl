@@ -60,10 +60,12 @@ PAT = ("tuple", ["string", "uint", "string", "bool", "int", "int"])
 # named arguments
 TERM = ("tuple", ["uint", "string", "uint", PAT, PAT, "string", "bool", ("array", "uint"),
                   ("array", "string")])
-NORM = ("tuple", ["string", "uint", "int", "int", "int", "bool", "int", "bool", "bool", PAT,
-                  "string", "bool", "string", "int", "bool", "string", "bool", "string",
+# hasLimit (after kind) and limit (before the kind of content) are always
+# false and 0: the shared model leaves out limit:
+NORM = ("tuple", ["string", "uint", "bool", "int", "int", "int", "bool", "int", "bool", "bool",
+                  PAT, "string", "bool", "string", "int", "bool", "string", "bool", "string",
                   ("array", "uint"), ("array", "uint"), ("array", "uint"), ("array", "uint"),
-                  "uint"])
+                  "uint", "uint"])
 RULE = ("tuple", ["string", "bool", "int", "int"])
 ITEM = ("tuple", ["string", "bool", "bool", "bool", "uint"])
 ACTOR = ("tuple", ["bool", "bool", "bool", "int", "bool", "int"])
@@ -282,11 +284,19 @@ def model_of(text: str) -> dict:
             md["general"][len(md["norms"]) - 1][1][-1][5].append(_value(a[0]))
         elif (a := _call(line, "_gtop")) is not None:
             md["general"][len(md["norms"]) - 1][2].append(_value(a[0]))
+        elif line.startswith("d.hasLimit = true;"):
+            raise NormsTargetUnsupported([
+                f"{d[0].decode(errors='replace')}: the shared model does not hold limit:; "
+                f"the monitor per instance (--per-instance) evaluates it"])
         elif line.startswith("d.") and " = " in line:
             field, val = line[2:-1].split(" = ", 1)
             idx = {"hasBearer": 8, "severity": 10, "hasSanction": 11, "sanction": 12,
                    "reparation": 13, "hasReparationId": 14, "reparationId": 15,
-                   "hasTransition": 16, "transition": 17}[field]
+                   "hasTransition": 16, "transition": 17}.get(field)
+            if idx is None:
+                raise NormsTargetUnsupported([
+                    f"the shared model does not read the statement {line!r} of the "
+                    f"constructor (cadl 0.3.55)"])
             d[idx] = _value(val)
         elif (m := re.fullmatch(r"d\.(activate|suspend|resume|discharge)\.push\((\d+)\);", line)):
             d[{"activate": 18, "suspend": 19, "resume": 20, "discharge": 21}[m.group(1)]].append(
@@ -355,7 +365,8 @@ def records(md: dict) -> list[list[bytes]]:
     out[K_NORM_HEAD] = [abi_encode([NORM_HEAD], [[x[1], x[22], x[2], x[3], x[4], x[7], x[5], x[6]]])
                         for x in md["norms"]]
     out[K_TERM] = [abi_encode([TERM], [x]) for x in md["terms"]]
-    out[K_NORM] = [abi_encode([NORM], [x]) for x in md["norms"]]
+    out[K_NORM] = [abi_encode([NORM], [x[:2] + [False] + x[2:22] + [0] + x[22:]])
+                   for x in md["norms"]]
     out[K_RULE] = [abi_encode([RULE], [x]) for x in md["rules"]]
     # the monitor does not read the text of an item
     # the monitor does not read the text of an item, but across versions (an
@@ -1334,6 +1345,18 @@ def _record_in_items(t: str) -> str:
 def shared_base(base: str) -> str:
     """The base contract of the shared form, from that of the per-instance form."""
     t = _without_periods(base)
+    # limit: (F.5, item 9) is left out (model_of refuses it): no count in the
+    # record of a norm, and nothing to judge
+    t = _one(t, "    uint256 count;      // occurrences of the content of a norm with `limit:`\n", "")
+    for start in ("    /// The number of occurrences of a content that is an event (one per\n",
+                  "    /// An active norm with `limit:` at observation n (F.5, item 9): each\n"):
+        i = t.index(start)
+        j = t.index("\n    }\n", i) + len("\n    }\n\n")
+        t = t[:i] + t[j:]
+    t = _one(t, "        if (m.recs[i].state == ACTIVE && d.hasLimit) v = judgeLimit(m, i, n, t, msgs, created);\n", "")
+    t = _one(t, "if (m.recs[i].state == ACTIVE && !d.hasLimit && (d.kind == OBLIGATION",
+             "if (m.recs[i].state == ACTIVE && (d.kind == OBLIGATION")
+    t = _one(t, "(d.until >= 0 || d.hasLimit || (d.kind", "(d.until >= 0 || (d.kind")
     # the filling of the model by the constructor gives way to the instance
     i = t.index("    // =========================================================================\n"
                 "    // Filling the model")
