@@ -132,89 +132,74 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
         creation_gas_limit = CREATION_GAS_LIMIT
     versions = list(versions or [])
     if target == "opa":
-        from .opa.norms_monitor_rego import generate_norms_monitor_rego as gen
         from .opa.norms_monitor_rego import (
             generate_norms_monitor_rego, generate_norms_monitor_rego_versions,
         )
         from .opa.norms_monitor_rego import monitor_filename, rego_ir as ir_of
-        if versions:
 
-            def gen(sos, contract):
+        def gen(sos, contract, versions):
+            if versions:
                 return generate_norms_monitor_rego_versions(sos, contract, versions)
+            return generate_norms_monitor_rego(sos, contract)
     else:
         from .solidity.norms_monitor_sol import (
             generate_norms_monitor_sol, generate_norms_monitor_sol_versions,
         )
         from .solidity.norms_monitor_sol import monitor_name, solidity_ir as ir_of
 
-        def gen(sos, contract):
-            if shared and _shareable(sos, contract, versions):
-                from .solidity.norms_monitor_shared import generate_shared
-                return generate_shared(sos, contract)
-            return generate_norms_monitor_sol(sos, contract, None, creation_gas_limit)
-        if versions:
-
-            def gen(sos, contract):
+        def gen(sos, contract, versions):
+            if not versions:
                 if shared and _shareable(sos, contract, versions):
-                    from .solidity.norms_monitor_shared_versions import generate_shared_versions
-                    return generate_shared_versions(sos, contract, versions)
-                return generate_norms_monitor_sol_versions(sos, contract, versions, None,
-                                                           creation_gas_limit)
+                    from .solidity.norms_monitor_shared import generate_shared
+                    return generate_shared(sos, contract)
+                return generate_norms_monitor_sol(sos, contract, None, creation_gas_limit)
+            if shared and _shareable(sos, contract, versions):
+                from .solidity.norms_monitor_shared_versions import generate_shared_versions
+                return generate_shared_versions(sos, contract, versions)
+            return generate_norms_monitor_sol_versions(sos, contract, versions, None,
+                                                       creation_gas_limit)
 
         def monitor_filename(contract_id: str) -> str:
             return f"{monitor_name(contract_id)}.sol"
-    out = []
-    for contract in sos.contracts:
+    def monitors_of(base: SoSDefinition, contract, vers: list, check: bool) -> list[dict]:
         entry = {"contract": contract.id, "file": monitor_filename(contract.id),
                  "text": None, "reasons": [], "left_out": []}
         try:
             # a contract whose running instances switch to this version (K.11),
             # unless the monitor is given the other versions of the run
-            if not versions:
-                check_versions(sos, contract, target)
-            ir = ir_of(sos, contract)
+            if check and not vers:
+                check_versions(base, contract, target)
+            ir = ir_of(base, contract)
             entry["left_out"] = unsupported_items(ir)
             if target == "solidity" and split == "groups":
-                parts = _solidity_parts(sos, contract, versions, split, creation_gas_limit, shared)
+                parts = _solidity_parts(base, contract, vers, split, creation_gas_limit, shared)
                 if parts:
-                    out += parts
-                    continue
-            entry["text"] = gen(sos, contract)
+                    return parts
+            entry["text"] = gen(base, contract, vers)
             if target == "solidity":
                 entry["shared"] = "contract CadlNormsMonitorFactory" in entry["text"]
         except NormsTargetUnsupported as e:
             from .norms_ir import MonitorTooLarge
             if isinstance(e, MonitorTooLarge) and split == "auto":
-                parts = _solidity_parts(sos, contract, versions, split, creation_gas_limit, shared)
+                parts = _solidity_parts(base, contract, vers, split, creation_gas_limit, shared)
                 if parts:
-                    out += parts
-                    continue
+                    return parts
             entry["reasons"] = e.reasons
-        out.append(entry)
-    for contract_id, own in _added_contracts(sos, versions):
+        return [entry]
+
+    added = _added_contracts(sos, versions)
+    added_ids = {cid for cid, _ in added}
+    out = []
+    for contract in sos.contracts:
+        if contract.id in added_ids:
+            continue        # its monitor follows the versions from the one that adds it
+        out += monitors_of(sos, contract, versions, True)
+    for contract_id, own in added:
         # a contract that a later version adds (K.11): its instances start
         # under that version or a later one, so its monitor follows the
-        # versions from the one that adds it
+        # versions from the one that adds it, whichever version is FILE
         contract = next(c for c in own[0].contracts if c.id == contract_id)
-        entry = {"contract": contract_id, "file": monitor_filename(contract_id),
-                 "text": None, "reasons": [], "left_out": []}
-        try:
-            ir = ir_of(own[0], contract)
-            entry["left_out"] = unsupported_items(ir)
-            if len(own) == 1:
-                plain = (generate_norms_monitor_rego if target == "opa"
-                         else generate_norms_monitor_sol)
-                entry["text"] = (plain(own[0], contract) if target == "opa"
-                                 else plain(own[0], contract, None, creation_gas_limit))
-            else:
-                versioned = (generate_norms_monitor_rego_versions if target == "opa"
-                             else generate_norms_monitor_sol_versions)
-                entry["text"] = (versioned(own[0], contract, own[1:]) if target == "opa"
-                                 else versioned(own[0], contract, own[1:], None,
-                                                creation_gas_limit))
-        except NormsTargetUnsupported as e:
-            entry["reasons"] = e.reasons
-        out.append(entry)
+        out += monitors_of(own[0], contract, own[1:], False)
     return out
 
 
@@ -291,10 +276,11 @@ def _solidity_parts(sos: SoSDefinition, contract, versions: list, split: str,
 
 def _added_contracts(sos: SoSDefinition, versions: list) -> list:
     """(contract id, the versions from the one that adds it to the last) for
-    each contract with norms that `sos` does not have and a later version of
-    the run adds (Appendix K, K.11), in the order of the sequence. A
-    contract that a version adds and a later one removes again is left out
-    (the monitors follow a contract to the last version of the run)."""
+    each contract with norms that the first version of the run does not have
+    and a later version adds (Appendix K, K.11), in the order of the
+    sequence, whichever of the versions `sos` is. A contract that a version
+    adds and a later one removes again is left out (the monitors follow a
+    contract to the last version of the run)."""
     if not versions:
         return []
     from ..norms_eval import NormsEvalError, VersionChain, version_info
@@ -302,7 +288,7 @@ def _added_contracts(sos: SoSDefinition, versions: list) -> list:
         order = [i.sos for i in VersionChain([version_info(s) for s in [sos, *versions]]).infos]
     except NormsEvalError:
         return []           # the monitors of `sos` report the error
-    have = {c.id for c in sos.contracts}
+    have = {c.id for c in order[0].contracts}
     out, seen = [], set()
     for k, vs in enumerate(order):
         for c in vs.contracts:

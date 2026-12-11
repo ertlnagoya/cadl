@@ -584,11 +584,11 @@ v_settle_ctx := {"uids": W.item_uids, "retired": W.retired_norms, "ritems": W.re
 }
 
 # a norm violated by the amendment: reported without reparation or transition
-v_amend_violation(rec, nd, tt) := {
+v_amend_violation(rec, nd, tt) := object.union({
 	"t": qf(tt), "norm": nd.id, "severity": nd.severity, "verdict": rec.verdict,
 	"sanction": nd.sanction, "reparation": nd.reparation_id,
 	"reparation_activated": false, "transition": null,
-}
+}, nd.purpose)
 
 v_settle := r if {
 	cx := v_settle_ctx
