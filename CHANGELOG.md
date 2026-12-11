@@ -120,6 +120,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   at the observation that activates it, so it is never judged.
 - `cadl codegen -t agent-cedar` warns about each norm that the Cedar
   policies do not cover (a trigger, an `until:`, a non-static content).
+- Purpose extension (Appendix M, M.9): a record of a violation has the
+  keys `serves` and `basis` of the norm, as `cadl sim-ir` gives them, in
+  `cadl norms-eval` (also in `norms[]` and in the text report), in the
+  Python monitor (`violations`, and the changes of a norm that
+  `observe()` returns) and in the Rego monitor (`violations`). They come
+  from the version that defines the norm, so an instance that switches
+  to a version whose norm rests on a re-enacted section reports the new
+  section. Without `purpose: 0.1` the records are as before. The event
+  `Violation` of the Solidity monitor is unchanged.
 
 ### Changed
 
@@ -163,6 +172,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - Code generation rejected an apostrophe in the `role:` of an actor
   ("Director's office"); it is now accepted there and written as a
   JSON string.
+- The reason why the Rego and Solidity targets generate no norms monitor
+  for a version that may replace another read "takes effect at at
+  2026-07-01" for a date; the messages of `cadl metrics-eval` about a
+  schedule entry read "from at 2026-07-01" and "at at 2026-07-01". They
+  now write the date once, and `period 2` or `version 2` for the other
+  forms.
 
 ## [0.3.55] — 2026-12-09
 
