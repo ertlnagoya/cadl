@@ -1,9 +1,9 @@
 """Runs the norms monitor of the Solidity target on an EVM, for
-tests/test_norms_monitor_targets.py.
+`cadl norms-replay` and the tests (cadl/norms_replay.py).
 
 This script does not import cadl: it runs in a separate Python
 environment that has an EVM from PyPI (``pip install "eth-tester[py-evm]"``),
-named by the environment variable CADL_EVM_PYTHON of the tests.
+named by --evm-python or CADL_EVM_PYTHON.
 
     python norms_evm_driver.py JOB.json OUT.json
 
