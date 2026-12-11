@@ -147,6 +147,20 @@ def _lit(value: Any) -> str:
     return json.dumps(value, ensure_ascii=True, allow_nan=False)
 
 
+def _with_purpose(model: dict, sos: SoSDefinition, contract: ContractDef) -> dict:
+    """Give each norm of the model the key ``purpose``: the interests it
+    serves and its basis (purpose 0.1, Appendix M, M.9), which the policy
+    writes into the records of its violations; ``{}`` without the
+    extension."""
+    from ...norms_eval import _purpose_of, attach_purpose
+    attach_purpose(sos)
+    defs = {d.id: d for d in contract.norms}
+    for nd in model["norms"]:
+        d = defs.get(nd["id"])
+        nd["purpose"] = {} if d is None else _purpose_of(d)
+    return model
+
+
 def rego_model(ir: dict) -> dict:
     """The data of the monitor: the IR with its terms in one list."""
     terms: list[dict] = []
@@ -233,7 +247,7 @@ def generate_norms_monitor_rego(sos: SoSDefinition, contract: ContractDef) -> st
     from ..norms_ir import regime_data
     regimes = regime_data(sos, contract)
     ir = rego_ir(sos, contract)
-    model = rego_model(ir)
+    model = _with_purpose(rego_model(ir), sos, contract)
     nodes = ir["exprs"]
     lines = [
         f"# Norms monitor of contract {contract.id} (Appendix F of the CADL specification,",
@@ -371,7 +385,7 @@ def versions_model(sos_list: list, contract_id: str) -> tuple:
                 f"version {info.name} has a guarantee: item that the Rego monitor leaves "
                 f"out; with versions the items continue by their text across versions, "
                 f"so every item must be monitored"])
-        m = rego_model(ir)
+        m = _with_purpose(rego_model(ir), info.sos, c)
         defs = {d.id: d for d in c.norms}
         for nd in m["norms"]:
             d = defs[nd["id"]]

@@ -1996,6 +1996,16 @@ class _NormInst:
 
 # === The engine ============================================================
 
+def _purpose_of(d: NormDef) -> dict:
+    """The interests a norm serves and its basis (purpose 0.1, Appendix M,
+    M.9) as the keys ``serves`` and ``basis`` of a record, or no key when
+    the version that defines the norm does not declare the extension."""
+    p = getattr(d, "_purpose", None)
+    if p is None:
+        return {}
+    return {"serves": list(p["serves"]), "basis": [dict(b) for b in p["basis"]]}
+
+
 class _Engine:
     def __init__(self, contract: ContractDef, trace: Trace, loader=None,
                  actors: dict | None = None) -> None:
@@ -2651,6 +2661,9 @@ class _Engine:
             "reparation": ov.reparation if ov else None,
             "reparation_activated": False,
             "transition": None,
+            # the interests and the basis of the norm, so that the record
+            # leads to the version of the provision (Appendix M, M.9)
+            **_purpose_of(norm.d),
         }
         notes = []
         if ov and ov.reparation and activate:
@@ -2764,6 +2777,7 @@ class _Engine:
             "state": n.state, "verdict": n.verdict,
             "activated_at": n.activated_at, "time": n.time, "reason": n.reason,
             "evaluable": n.frozen is None, "history": n.history,
+            **_purpose_of(n.d),
         } for n in self.norms]
         for key in ("assume", "guarantee"):
             for pos, i in enumerate(self.items[key], start=1):
@@ -4190,6 +4204,24 @@ def load_version(path) -> SoSDefinition:
     if not check.ok:
         errors = "\n".join(f"  {e}" for e in check.errors)
         raise NormsEvalError(f"{path} has {len(check.errors)} type-check error(s):\n{errors}")
+    return attach_purpose(sos)
+
+
+def attach_purpose(sos: SoSDefinition) -> SoSDefinition:
+    """Give each norm of a version that declares purpose 0.1 the interests
+    it serves and its basis (Appendix M, M.9), which the engine writes
+    into the records of its verdicts. Without the extension, or with an
+    error of it, nothing is given and the records are as before."""
+    if getattr(sos, "_purpose_attached", False):
+        return sos
+    from .purpose import norm_purposes
+    table = norm_purposes(sos)
+    for c in sos.contracts:
+        own = table.get(c.id, {})
+        for d in c.norms:
+            if d.id in own:
+                d._purpose = own[d.id]
+    sos._purpose_attached = True
     return sos
 
 
@@ -4209,6 +4241,9 @@ def evaluate(sos: SoSDefinition, trace: Trace, contract_id: str | None = None,
     Returns a JSON-serializable dict; see the README for its keys."""
     if not norms_declared(sos):
         raise NormsEvalError("the file does not declare 'norms: 0.1' under extensions:")
+    attach_purpose(sos)
+    for info in chain.infos if chain is not None else ():
+        attach_purpose(info.sos)
     contract = select_contract(sos, contract_id)
 
     def load(name: str) -> SoSDefinition:
@@ -4216,7 +4251,7 @@ def evaluate(sos: SoSDefinition, trace: Trace, contract_id: str | None = None,
             new = versions[name]
             if not norms_declared(new):
                 raise NormsEvalError(f"{name} does not declare 'norms: 0.1' under extensions:")
-            return new
+            return attach_purpose(new)
         base = Path(trace.path).parent if trace.path else Path(".")
         return load_version(base / name)
 
@@ -4381,6 +4416,12 @@ def format_text(result: dict) -> str:
                 extra.append(f"requested transition to {v['transition']}")
             if v["sanction"]:
                 extra.append(f"sanction: {v['sanction']}")
+            if "serves" in v:
+                # purpose 0.1 (Appendix M, M.9)
+                extra.append("serves " + (", ".join(v["serves"]) or "no interest"))
+                extra.append("basis " + (", ".join(
+                    b["source"] + (f" {b['provision']}" if b.get("provision") else "")
+                    for b in v["basis"]) or "none"))
             rows.append([f"t={_fmt_t(v['t'])}", v["norm"], v["severity"], v["verdict"],
                          "; ".join(extra)])
         lines += _table(rows)
