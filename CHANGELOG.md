@@ -16,6 +16,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   an added contract also takes the shared model and the split of
   `--split-norms`, like the other monitors; it used to be always the
   per-instance form.
+- `cadl norms-check`: quantities with `--domain` that a group of
+  predicates reads only as operands of one sum compared with number
+  literals now count as one factor of the valuations: a valuation for
+  each class of the sum against the literals, and one for each value of
+  each quantity that is not a number. Before, the product of their
+  integers was built, and five weights with their own domains (the
+  IW3IP hands-on prototype, `TIER_DECISION`) were refused even at
+  `--max-states 1000000`. They now take about 20 s. The vectors are
+  those of the elimination.
 
 ## [0.3.56] — 2026-12-11
 
@@ -159,15 +168,6 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- `cadl norms-check`: quantities with `--domain` that a group of
-  predicates reads only as operands of one sum compared with number
-  literals now count as one factor of the valuations: a valuation for
-  each class of the sum against the literals, and one for each value of
-  each quantity that is not a number. Before, the product of their
-  integers was built, and five weights with their own domains (the
-  IW3IP hands-on prototype, `TIER_DECISION`) were refused even at
-  `--max-states 1000000`. They now take about 20 s. The vectors are
-  those of the elimination.
 - `cadl norms-check`: a comparison of a sum (or other `+`, `-`, `*`,
   `/`) of several quantities is now settled as U as soon as one of them
   is added with a value that is not a number (F.5). Before, the
