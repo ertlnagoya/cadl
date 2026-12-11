@@ -25,6 +25,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   and Solidity monitors where the effective times change it. The
   references, the OPA driver and the EVM driver of the tests moved from
   `tests/` to `cadl/norms_replay.py` and `cadl/norms_evm_driver.py`.
+- `cadl sim-gen -t behaviour -o DIR`: a simulator whose agents keep or
+  break the norms of a file with norms 0.1, judged by the generated
+  norms monitor. It writes `scenario.json`, `norms_monitor.py` and
+  `simulate.py`; `--faults each` breaks each obligation and prohibition
+  in turn, and the summary counts the faults the monitor reported,
+  missed or that were cancelled, and the violations of norms that were
+  not broken. The traces are traces of `cadl norms-eval`. Up to now
+  `sim-gen` wrote only the configuration of an external simulator.
 
 ### Fixed
 

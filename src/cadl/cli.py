@@ -560,12 +560,20 @@ def main(argv: list[str] | None = None) -> int:
 
     # sim-gen command
     sim_gen_cmd = subparsers.add_parser("sim-gen",
-        help="Generate simulator config from a CADL file")
+        help="Generate simulator config from a CADL file, or (-t behaviour) a simulator "
+             "whose agents act on the norms")
     sim_gen_cmd.add_argument("file", type=Path, help="CADL file to generate from")
-    sim_gen_cmd.add_argument("--target", "-t", choices=["python", "unity", "go"],
-                             required=True, help="Simulator target")
+    sim_gen_cmd.add_argument("--target", "-t", choices=["python", "unity", "go", "behaviour"],
+                             required=True,
+                             help="Simulator target: the configuration of a python, unity or go "
+                                  "simulator, or behaviour: a runnable simulator (simulate.py, "
+                                  "scenario.json, norms_monitor.py) whose agents keep or break the "
+                                  "norms and whose runs the generated monitor judges")
     sim_gen_cmd.add_argument("--output", "-o", type=Path, default=None,
-                             help="Output file (default: stdout)")
+                             help="Output file (default: stdout); for -t behaviour, the output "
+                                  "directory (required)")
+    sim_gen_cmd.add_argument("--contract", action="append", default=[],
+                             help="-t behaviour: only this contract (may be repeated)")
 
     # norms-eval command
     norms_cmd = subparsers.add_parser("norms-eval",
@@ -1562,6 +1570,12 @@ def _cmd_sim_gen(args: argparse.Namespace) -> int:
         print(f"Parse error: {e}", file=sys.stderr)
         return 1
 
+    if args.target == "behaviour":
+        return _sim_gen_behaviour(sos, args)
+    if args.contract:
+        print("Error: --contract is for -t behaviour", file=sys.stderr)
+        return 1
+
     ir = lower_to_ir(sos)
     errors = validate_ir(ir)
     if errors:
@@ -1579,6 +1593,42 @@ def _cmd_sim_gen(args: argparse.Namespace) -> int:
     else:
         print(config_str)
 
+    return 0
+
+
+def _sim_gen_behaviour(sos, args: argparse.Namespace) -> int:
+    from .sim.behaviour import BehaviourError, generate_behaviour
+    from .type_checker import type_check
+    if args.output is None:
+        print("Error: -t behaviour writes a directory: give --output DIR", file=sys.stderr)
+        return 1
+    tc = type_check(sos)
+    if not tc.ok:
+        for e in tc.errors:
+            print(f"  {e}", file=sys.stderr)
+        print("Type check failed: cannot generate the simulator", file=sys.stderr)
+        return 1
+    try:
+        scenario = generate_behaviour(sos, args.output, args.contract or None)
+    except BehaviourError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    for cid, spec in scenario["contracts"].items():
+        n = len(spec["norms"])
+        print(f"  {cid}: {n} norm{'s' if n != 1 else ''}, {len(spec['messages'])} message "
+              f"events, {len(spec['quantities'])} quantities")
+        for m in spec["messages"]:
+            if any(isinstance(a, dict) for a in m["args"]):
+                print(f"  [WARNING]: {cid}: the message {m['name']} has an argument that is "
+                      f"not a literal; the simulator does not send it", file=sys.stderr)
+        lc = spec.get("lifecycle")
+        for t in (lc["transitions"] if lc else []):
+            if t["message"] is None and t["condition"] is None:
+                print(f"  [WARNING]: {cid}: the transition {t['id']} is taken on a "
+                      f"predicate that is not a conjunction of comparisons ({t['on']}); "
+                      f"the simulator does not take it", file=sys.stderr)
+    print(f"Generated behaviour simulator: {args.output} (python "
+          f"{args.output / 'simulate.py'} --help)")
     return 0
 
 
