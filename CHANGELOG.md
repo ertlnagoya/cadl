@@ -6,6 +6,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.56] — 2026-12-11
+
 ### Added
 
 - Named arguments in the message of a message event (F.3):
