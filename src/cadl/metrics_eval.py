@@ -48,7 +48,7 @@ _KEYS = {"metric", "t", "period", "value", "samples", "runs", "values", "version
 _OPS = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b,
         ">=": lambda a, b: a >= b, "==": lambda a, b: a == b, "!=": lambda a, b: a != b}
 _TARGET_RE = re.compile(r"^\s*(<=|>=|==|!=|<|>)\s*(.+?)\s*$", re.S)
-_UNIT = {"ms": Fraction(1, 1000), "s": Fraction(1), "min": Fraction(60), "h": Fraction(3600)}
+_UNIT = {"ms": Fraction(1, 1000), "s": Fraction(1), "min": Fraction(60), "h": Fraction(3600), "d": Fraction(86400)}
 
 
 class MetricsEvalError(NormsEvalError):
@@ -224,8 +224,8 @@ class _Run:
         t = base.time_of(entry["from"])
         if t is None:
             what = "--period" if form == "period" else "--epoch"
-            raise _NotJudged(f"the schedule entry from {form} {v} cannot be placed: give "
-                             f"{what}")
+            raise _NotJudged(f"the schedule entry from {_from_text(entry['from'])} cannot be "
+                             f"placed: give {what}")
         return t
 
     def judge(self, rec: dict, where: str) -> dict:
@@ -350,8 +350,10 @@ class _Run:
 
 
 def _from_text(f: dict) -> str:
+    """The time of `from:` as the messages write it: ``period 2``,
+    ``version 2``, and the time itself for ``at:``."""
     (form, v), = f.items()
-    return f"{form} {v}"
+    return f"{v}" if form == "at" else f"{form} {v}"
 
 
 def evaluate(files: list, records: list, chain: VersionChain | None = None,

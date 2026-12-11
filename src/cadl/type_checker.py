@@ -36,6 +36,7 @@ from .ast_nodes import (
     BinaryOp,
     Comprehension,
     ComputeStep,
+    Conditional,
     ConditionalStep,
     ContractDef,
     DurationLiteral,
@@ -109,6 +110,19 @@ class TypeCheckResult:
 
     def add_info(self, message: str, loc: SourceLocation | None = None) -> None:
         self.infos.append(TypeError(message=message, loc=loc, severity="info"))
+
+
+def _content_kind(contract: ContractDef, norm) -> str:
+    """The kind of the content of a norm as F.3 reads it: "event",
+    "message" or "predicate"."""
+    from .norms_eval import _IDENTIFIER_RE, _MESSAGE_EVENT_RE
+    text = (norm.content or "").strip()
+    events = {r.creates for r in contract.counts_as if r.creates}
+    if text in events and _IDENTIFIER_RE.fullmatch(text):
+        return "event"
+    if "->" in text and _MESSAGE_EVENT_RE.match(text):
+        return "message"
+    return "predicate"
 
 
 def _trigger_is_content(contract: ContractDef, norm, actors: dict | None = None) -> bool:
@@ -187,6 +201,8 @@ def _message_args(text: str):
     try:
         from .parser import parse_expr
         call = parse_expr(raw.strip())
+        if isinstance(call, FunctionCall) and call.kwargs:
+            raise ValueError            # named arguments: compared as text
         if isinstance(call, FunctionCall):
             vals = []
             for a in call.args:
@@ -316,12 +332,15 @@ class TypeChecker:
         self._check_protocols(sos)
         self._check_transitions(sos)
         self._check_regime_bindings(sos)
+        if self.norms_declared:
+            self._check_duties_triggered_by_the_end(sos)
         self._check_algorithms(sos)
         self._check_metrics(sos)
         self._check_codegen(sos)
         self._check_extensions(sos)
         if self.norms_declared:
             self._check_temporal_elsewhere(sos)
+            self._check_cross_conflicts(sos)
         if self.agents_active:
             self._check_ungoverned_tool_servers(sos)
         self._check_stochastic_model(sos)
@@ -527,7 +546,7 @@ class TypeChecker:
                 )
 
             # E.3: a deadline is a duration literal (an integer with ms, s,
-            # min or h). One that cannot be read would be lost from the IR.
+            # min, h or d). One that cannot be read would be lost from the IR.
             if tr.invalid_deadline is not None:
                 self.result.add_error(
                     f"The {where} has deadline '{tr.invalid_deadline}', which is "
@@ -739,7 +758,7 @@ class TypeChecker:
         for every field (deadlines, timeouts, periods)."""
         from .norms_eval import duration_hint
         return duration_hint(str(text)) or (
-            "write an integer followed by ms, s, min or h (for example 5s)")
+            "write an integer followed by ms, s, min, h or d (for example 5s)")
 
     @staticmethod
     def _deadline_hint(text) -> str:
@@ -920,7 +939,8 @@ class TypeChecker:
                 f"occurs (N-16): {message}", loc,
             )
         else:
-            for arg in getattr(msg, "args", None) or []:
+            for arg in list(getattr(msg, "args", None) or []) + list(
+                    (getattr(msg, "kwargs", None) or {}).values()):
                 reason = _Evaluator.unsupported(arg, False, None, self._declared_actors())
                 if reason:
                     self.result.add_error(
@@ -1067,8 +1087,9 @@ class TypeChecker:
                         f"the contract (N-3)", norm.loc,
                     )
 
-            # N-4: a deadline is a duration, and deadline and on_violation
-            # belong to obligations and prohibitions.
+            # N-4: a deadline is a duration; a deadline belongs to obligations,
+            # prohibitions and permissions, on_violation to obligations and
+            # prohibitions.
             if norm.invalid_deadline is not None:
                 self.result.add_error(
                     f"The {where} has deadline '{norm.invalid_deadline}', which is "
@@ -1076,7 +1097,8 @@ class TypeChecker:
                     norm.loc,
                 )
             if kind in ("permission", "power"):
-                if norm.deadline_ms is not None or norm.invalid_deadline is not None:
+                if kind == "power" and (norm.deadline_ms is not None
+                                        or norm.invalid_deadline is not None):
                     self.result.add_error(
                         f"The {where} is a {kind} and cannot have a deadline (N-4)",
                         norm.loc,
@@ -1086,6 +1108,21 @@ class TypeChecker:
                         f"The {where} is a {kind} and cannot have on_violation (N-4)",
                         norm.loc,
                     )
+
+            # N-20: `limit:` is an integer of at least 1, of a permission or
+            # a prohibition whose content is a message or institutional event.
+            if norm.invalid_limit is not None:
+                self.result.add_error(
+                    f"The {where} has limit '{norm.invalid_limit}', which is not an "
+                    f"integer of at least 1 (N-20)", norm.loc)
+            elif norm.limit is not None:
+                if kind not in ("permission", "prohibition"):
+                    self.result.add_error(
+                        f"The {where} is a {kind} and cannot have a limit (N-20)", norm.loc)
+                elif _content_kind(contract, norm) == "predicate":
+                    self.result.add_error(
+                        f"The {where} has a limit, so its content must be a message "
+                        f"event or an institutional event, not a predicate (N-20)", norm.loc)
 
             # N-5: effects belong to powers; a power has at least one.
             if norm.effects is not None and kind in NORM_KINDS and kind != "power":
@@ -1106,6 +1143,25 @@ class TypeChecker:
                     )
             if norm.effects is not None:
                 eff = norm.effects
+                # N-5: the period of a suspension (docs/design/suspend-period.md)
+                # and the keys of effects:.
+                for key in eff.unknown_keys:
+                    self.result.add_error(
+                        f"effects of the {where} has the key '{key}'; the keys are "
+                        f"activate, suspend, resume, discharge and for (N-5)", norm.loc,
+                    )
+                if eff.invalid_for is not None:
+                    self.result.add_error(
+                        f"effects.for of the {where} is '{eff.invalid_for}', which is not "
+                        f"a positive duration; write it as 500ms, 30s, 15min or 72h, or "
+                        f"as a positive whole number of seconds (N-5)", norm.loc,
+                    )
+                if ((eff.suspend_for_ms is not None or eff.invalid_for is not None)
+                        and not eff.suspend):
+                    self.result.add_error(
+                        f"effects.for of the {where} gives the period of a suspension, "
+                        f"but the power suspends no norm (effects.suspend) (N-5)", norm.loc,
+                    )
                 for effect, names in (("activate", eff.activate), ("suspend", eff.suspend),
                                       ("resume", eff.resume), ("discharge", eff.discharge)):
                     for name in names:
@@ -1250,12 +1306,15 @@ class TypeChecker:
                 path.append(nxt)
                 cur = nxt
 
-        # N-12: a permission and a prohibition of the same bearer and content.
+        # N-12: a permission and a prohibition of the same bearer and content
+        # (not one with limit:, which counts the acts the permission allows).
         for perm in contract.norms:
             if perm.kind != "permission":
                 continue
             for proh in contract.norms:
-                if (proh.kind == "prohibition" and perm.bearer == proh.bearer
+                # a prohibition with limit: bounds the permission on purpose
+                if (proh.kind == "prohibition" and proh.limit is None
+                        and perm.bearer == proh.bearer
                         and perm.content.strip() == proh.content.strip()):
                     self.result.add_warning(
                         f"The permission '{perm.id}' and the prohibition "
@@ -1273,7 +1332,8 @@ class TypeChecker:
                     and isinstance(idx.end, int):
                 bounds[a.id.name] = (idx.start, idx.end)
         for proh in contract.norms:
-            if proh.kind == "prohibition" and _trigger_is_content(contract, proh, bounds):
+            if (proh.kind == "prohibition" and proh.limit is None
+                    and _trigger_is_content(contract, proh, bounds)):
                 self.result.add_warning(
                     f"The trigger: of the prohibition '{proh.id}' of {ctx} is also an "
                     f"occurrence of its content:, so the prohibition is violated at the "
@@ -1296,6 +1356,221 @@ class TypeChecker:
             self.result.add_warning(
                 f"The {where} of {ctx} has {note} (N-15)", contract.loc,
             )
+
+        self._check_norm_reach(contract, ctx, sos, events)
+
+    def _check_cross_conflicts(self, sos: SoSDefinition) -> None:
+        """N-12 across contracts: a permission of one contract and a
+        prohibition of another with the same bearer and content, in
+        contracts that some regime has in force together (every pair, in
+        a file without regimes)."""
+        from .regimes import checked, co_active
+        bindings = checked(sos)
+        contracts = [c for c in sos.contracts if c.norms]
+        for a in contracts:
+            for b in contracts:
+                if a is b:
+                    continue
+                if bindings is not None and not co_active(bindings, a.id, b.id):
+                    continue
+                for perm in a.norms:
+                    if perm.kind != "permission" or not perm.content:
+                        continue
+                    for proh in b.norms:
+                        if (proh.kind == "prohibition" and proh.content
+                                and " ".join(perm.bearer.split()) == " ".join(proh.bearer.split())
+                                and " ".join(perm.content.split()) == " ".join(proh.content.split())):
+                            self.result.add_warning(
+                                f"The permission '{perm.id}' of contract '{a.id}' and the "
+                                f"prohibition '{proh.id}' of contract '{b.id}' have the same "
+                                f"bearer and content, and the two contracts can be in force "
+                                f"together, so the two may conflict (N-12)", perm.loc,
+                            )
+
+    def _check_norm_reach(self, contract: ContractDef, ctx: str, sos, events: set) -> None:
+        """N-17 to N-19 (warnings): norms that a run may leave without the
+        verdict their author expects.
+
+        N-17: an obligation or a prohibition with `deadline:` in a contract
+        that some regime does not have in force; its deadline stops while
+        the contract is out of force (F.5, "Contracts not in force").
+        Also N-17: such a norm that a power suspends and no power resumes.
+        N-18: an obligation with `deadline:` in a contract whose lifecycle
+        reaches a terminal state, from the initial state, without the
+        message of its content, when another obligation with a shorter
+        deadline has as content the `on:` of a transition into a terminal
+        state: the instance is expected to end before the longer deadline,
+        and its end settles the obligation as `discharged` (F.5, item 6).
+        Also N-18: an obligation with `deadline:` in a contract where the
+        violation of another norm moves the instance to a terminal state
+        (`on_violation.transition`), which settles it in the same way.
+        N-19: a power whose content is an institutional event that only
+        counts_as rules with a message from another actor create; the act
+        is performed by that sender, not by the bearer, so the power is
+        never exercised (F.5, item 7)."""
+        from .parser import _parse_actor_ref_str
+        from .regimes import checked, suspended_somewhere
+
+        timed = [n for n in contract.norms
+                 if n.kind in ("obligation", "prohibition") and n.deadline_ms is not None]
+        if sos is not None and timed:
+            out = suspended_somewhere(checked(sos), contract.id)
+            for n in timed:
+                if out:
+                    self.result.add_warning(
+                        f"The {n.kind} '{n.id}' of {ctx} has a deadline, and {ctx} is "
+                        f"not in force in the regime{'s' if len(out) > 1 else ''} "
+                        f"{', '.join(out)}: its deadline stops while the contract is "
+                        f"out of force, so a duty left undone there is not violated "
+                        f"until the contract is in force again (N-17)", n.loc,
+                    )
+
+        # Also N-17: a power suspends a norm with a deadline and no power
+        # resumes it; its deadline stops for good (F.5, item 7). Not for a
+        # norm that `until:` or a power can end, nor for a suspension with a
+        # period (`for:`), which ends by itself.
+        ended = {x for m in contract.norms if m.kind == "power" and m.effects
+                 for x in m.effects.resume + m.effects.discharge}
+        for n in timed:
+            if n.id in ended or n.until:
+                continue
+            by = [m.id for m in contract.norms
+                  if m.kind == "power" and m.effects and n.id in m.effects.suspend
+                  and getattr(m.effects, "suspend_for_ms", None) is None]
+            if by:
+                self.result.add_warning(
+                    f"The {n.kind} '{n.id}' of {ctx} has a deadline, and the power"
+                    f"{'s' if len(by) > 1 else ''} {', '.join(repr(x) for x in by)} "
+                    f"suspend{'' if len(by) > 1 else 's'} it, but no power resumes it: "
+                    f"its deadline stops while it is suspended, so a duty left undone "
+                    f"is never violated, and the end of the instance settles it as "
+                    f"discharged (N-17). Add a power that resumes it", n.loc,
+                )
+
+        lc = contract.lifecycle
+        if lc is not None and lc.terminal:
+            def flat(t) -> str:
+                return " ".join(str(t).split())
+            # obligations whose content ends the instance: the on: of a
+            # transition into a terminal state; the instance is expected to
+            # end within their deadline
+            ending = {flat(t.on) for t in lc.transitions or []
+                      if t.to_state in lc.terminal and t.on is not None}
+            enders = [p for p in timed if p.kind == "obligation" and p.content
+                      and flat(p.content) in ending]
+            for n in timed:
+                if n.kind != "obligation" or not n.content:
+                    continue
+                content = n.content.strip()
+                if self._norm_term_kind(content, events) != "message":
+                    continue
+                shorter = [p for p in enders if p is not n and p.deadline_ms < n.deadline_ms
+                           and flat(p.content) != flat(content)]
+                if not shorter:
+                    continue
+                reached = self._terminal_without(lc, content)
+                if reached:
+                    p = min(shorter, key=lambda x: x.deadline_ms)
+                    self.result.add_warning(
+                        f"The obligation '{n.id}' of {ctx} has a deadline longer than "
+                        f"that of '{p.id}', whose content ends the instance (terminal "
+                        f"state {reached}): an instance that ends before the deadline "
+                        f"of '{n.id}' settles it as discharged, even when its content "
+                        f"never came (N-18). If the duty must outlive the instance, "
+                        f"put it in a contract whose instance lasts until its "
+                        f"deadline", n.loc,
+                    )
+
+            # a violation of another norm that moves the instance to a
+            # terminal state (on_violation.transition) ends it as well
+            by_id = {x.id: x for x in contract.norms}
+
+            def repairs(x) -> set:
+                """The reparations of x, transitively: active only once x
+                is violated, when x is already settled."""
+                out, cur = set(), x
+                while cur is not None and cur.on_violation and cur.on_violation.reparation \
+                        and cur.on_violation.reparation not in out:
+                    out.add(cur.on_violation.reparation)
+                    cur = by_id.get(cur.on_violation.reparation)
+                return out
+
+            for n in timed:
+                if n.kind != "obligation":
+                    continue
+                later = repairs(n)
+                for m in contract.norms:
+                    to = getattr(m.on_violation, "transition", None) if m.on_violation else None
+                    if m is n or m.id in later or to not in lc.terminal:
+                        continue
+                    self.result.add_warning(
+                        f"The obligation '{n.id}' of {ctx} has a deadline, and a "
+                        f"violation of '{m.id}' moves the instance to the terminal state "
+                        f"{to} (on_violation.transition): an instance that ends there "
+                        f"before the deadline of '{n.id}' settles it as discharged, even "
+                        f"when its content never came (N-18). If the duty must outlive "
+                        f"the violation, move to a state that is not terminal, or put "
+                        f"the duty in a contract whose instance lasts until its "
+                        f"deadline", n.loc,
+                    )
+
+        def actor_name(text: str) -> str | None:
+            m = self._MESSAGE_EVENT_RE.match(text.strip())
+            if not m:
+                return None
+            try:
+                return _parse_actor_ref_str(m.group(1).strip()).name
+            except Exception:
+                return None
+
+        for n in contract.norms:
+            if n.kind != "power" or not n.content or not n.bearer:
+                continue
+            event = n.content.strip()
+            if self._norm_term_kind(event, events) != "event":
+                continue
+            try:
+                bearer = _parse_actor_ref_str(n.bearer).name
+            except Exception:
+                continue
+            rules = [r for r in contract.counts_as if r.creates == event and r.when]
+            senders = [actor_name(r.when) for r in rules]
+            if rules and bearer not in senders:
+                others = sorted({s for s in senders if s})
+                self.result.add_warning(
+                    f"The power '{n.id}' of {ctx} is held by '{n.bearer}', but its "
+                    f"content '{event}' is created only by "
+                    + (f"a message from {', '.join(others)}" if others
+                       else "a predicate, which has no performer")
+                    + f": that act is performed by "
+                    + ("its sender" if others else "no one")
+                    + f", not by the holder, so the power is never exercised and its "
+                    f"effects never apply (N-19)", n.loc,
+                )
+
+    def _terminal_without(self, lc, message: str) -> str | None:
+        """A terminal state that the transitions of the lifecycle reach from
+        the initial state without a transition on `message`, or None."""
+        def norm(t: str) -> str:
+            return " ".join(t.split())
+        skip = norm(message)
+        edges: dict = {}
+        for t in lc.transitions or []:
+            if t.on is not None and norm(str(t.on)) == skip:
+                continue
+            for src in t.from_states:
+                edges.setdefault(src, []).append(t.to_state)
+        seen, todo = {lc.initial}, [lc.initial]
+        while todo:
+            s = todo.pop()
+            for nxt in edges.get(s, []):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    todo.append(nxt)
+        for t in lc.terminal:
+            if t in seen:
+                return t
+        return None
 
     # --- Agent governance extension (Appendix G, G.9) ---
 
@@ -1448,7 +1723,7 @@ class TypeChecker:
         """G-4 to G-19 for one contract."""
         from .agents import (
             ENFORCEMENT_DEFAULTS, ENFORCEMENT_POINTS, HOLD_EVENTS,
-            norm_message, parse_message_event, parse_ref, ref_text,
+            ignored_args, message_arg_items, norm_message, parse_message_event, parse_ref, ref_text,
         )
         enf = contract.enforcement
         enforced = enf is not None
@@ -1521,12 +1796,31 @@ class TypeChecker:
                             f"sender must be textually equal to its bearer "
                             f"'{norm.bearer}' (G-6)", norm.loc,
                         )
-                    # G-14 (b)
-                    if msg.has_args:
+                    # G-14 (b): arguments that the boundary cannot compare
+                    ignored = ignored_args(msg.text) if msg.has_args else []
+                    if ignored:
                         self.result.add_warning(
                             f"The message event content of the {where} has "
-                            f"arguments, which are not considered at the boundary "
-                            f"(G-14)", norm.loc,
+                            f"the argument{'s' if len(ignored) > 1 else ''} "
+                            f"{', '.join(ignored)}, which "
+                            f"{'are' if len(ignored) > 1 else 'is'} not considered at the "
+                            f"boundary: only a literal or a name that the contract "
+                            f"instance binds is compared (G-14)", norm.loc,
+                        )
+                    # G-14 (c): a name of the arguments that no party binds
+                    spec = message_arg_items(msg.text) if msg.has_args else None
+                    party_vars = {p.index for p in contract.parties if isinstance(p.index, str) and p.index != "*"}
+                    names = sorted({it["var"] for _k, it in (spec or {}).get("items", [])
+                                    if "var" in it} - party_vars)
+                    if names:
+                        self.result.add_warning(
+                            f"The message event content of the {where} compares the "
+                            f"argument{'s' if len(names) > 1 else ''} {', '.join(names)} "
+                            f"with the binding{'s' if len(names) > 1 else ''} of the "
+                            f"contract instance, which no party binds; at the boundary a "
+                            f"contract instance that does not bind "
+                            f"{'them' if len(names) > 1 else 'it'} matches unknown, "
+                            f"resolved fail-closed (G-14)", norm.loc,
                         )
             # G-9: the names of the hold events are reserved.
             if enforced and norm.id in HOLD_EVENTS:
@@ -2080,6 +2374,9 @@ class TypeChecker:
             self._check_actor_ref_in_expr(expr.right, context, bound)
         elif isinstance(expr, UnaryOp):
             self._check_actor_ref_in_expr(expr.operand, context, bound)
+        elif isinstance(expr, Conditional):
+            for x in (expr.cond, expr.then, expr.else_):
+                self._check_actor_ref_in_expr(x, context, bound)
         elif isinstance(expr, QuantifiedExpr):
             self._check_actor_ref_in_expr(expr.domain, context, bound)
             self._check_actor_ref_in_expr(
@@ -2424,6 +2721,32 @@ class TypeChecker:
                 "processor; it is kept as written and passed on by `cadl sim-ir`",
                 sos.loc,
             )
+
+    def _check_duties_triggered_by_the_end(self, sos: SoSDefinition) -> None:
+        """Warn about an obligation with a deadline whose trigger is the event
+        of a lifecycle transition to a terminal state: the instance ends at
+        the observation that activates the obligation, which is discharged
+        there and never judged (cadl 0.3.55; before, only a run showed it)."""
+        def norm(text):
+            return " ".join((text or "").split())
+
+        for c in sos.contracts:
+            lc = c.lifecycle
+            if lc is None or not lc.terminal:
+                continue
+            ending = {norm(t.on): t.to_state for t in lc.transitions
+                      if t.to_state in lc.terminal and t.on}
+            for n in c.norms:
+                if n.kind != "obligation" or not n.deadline_ms or not n.trigger:
+                    continue
+                if norm(n.trigger) in ending:
+                    self.result.add_warning(
+                        f"The obligation '{n.id}' of contract '{c.id}' is triggered by "
+                        f"'{norm(n.trigger)}', which also moves the instance to the terminal "
+                        f"state {ending[norm(n.trigger)]}: the instance ends at the "
+                        f"observation that activates the obligation, which is discharged "
+                        f"there and never judged", n.loc,
+                    )
 
 
 def type_check(sos: SoSDefinition) -> TypeCheckResult:

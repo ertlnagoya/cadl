@@ -28,6 +28,7 @@ from .ast_nodes import (
     BoolLiteral,
     CodegenSpec,
     Comprehension,
+    Conditional,
     ComputeStep,
     ConditionalStep,
     ContextBlock,
@@ -42,6 +43,7 @@ from .ast_nodes import (
     FallbackBlock,
     FloatLiteral,
     FunctionCall,
+    NamedArg,
     GovernanceMotivationBlock,
     Identifier,
     IncentiveRule,
@@ -123,7 +125,7 @@ class ExprTransformer(Transformer):
 
     def duration_lit(self, items):
         s = str(items[0])
-        m = re.match(r"(\d+)(ms|s|min|h)", s)
+        m = re.match(r"(\d+)(ms|s|min|h|d)", s)
         if m:
             return DurationLiteral(value=int(m.group(1)), unit=m.group(2))
         return DurationLiteral(value=0, unit="s")
@@ -164,7 +166,22 @@ class ExprTransformer(Transformer):
     def function_call(self, items):
         name = str(items[0])
         args = items[1] if len(items) > 1 else []
-        return FunctionCall(name=name, args=list(args) if not isinstance(args, list) else args)
+        args = list(args) if not isinstance(args, list) else args
+        named = [a for a in args if isinstance(a, NamedArg)]
+        if not named:
+            return FunctionCall(name=name, args=args)
+        if any(isinstance(a, NamedArg) for a in args[:len(args) - len(named)]) \
+                or len(named) != len(args):
+            raise ValueError(f"the call {name}(...) mixes named and positional arguments")
+        kwargs: dict = {}
+        for a in named:
+            if a.name in kwargs:
+                raise ValueError(f"the call {name}(...) names the argument {a.name} twice")
+            kwargs[a.name] = a.value
+        return FunctionCall(name=name, args=[], kwargs=kwargs)
+
+    def named_arg(self, items):
+        return NamedArg(name=str(items[0]), value=items[1])
 
     def arg_list(self, items):
         return list(items)
@@ -231,6 +248,9 @@ class ExprTransformer(Transformer):
         domain = items[2]
         pred = items[3]
         return QuantifiedExpr(quantifier=quantifier, variable=var, domain=domain, predicate=pred)
+
+    def conditional(self, items):
+        return Conditional(cond=items[0], then=items[1], else_=items[2])
 
     def start(self, items):
         return items[0]
@@ -548,7 +568,7 @@ def _build_contract(data: dict) -> ContractDef:
 
 # === SoS-DSL extension builders (Appendix E) ===
 
-_DURATION_RE = re.compile(r'^\s*(\d+)\s*(ms|s|min|h)\s*$')
+_DURATION_RE = re.compile(r'^\s*(\d+)\s*(ms|s|min|h|d)\s*$')
 
 
 def _duration_to_ms(value) -> int | None:
@@ -575,6 +595,8 @@ def _duration_to_ms(value) -> int | None:
         return n * 60 * 1000
     if unit == 'h':
         return n * 60 * 60 * 1000
+    if unit == 'd':
+        return n * 24 * 60 * 60 * 1000
     return None
 
 
@@ -674,7 +696,7 @@ def _build_lifecycle(data: dict) -> LifecycleSpec:
 
 
 _SAMPLING_PERIODIC_RE = re.compile(
-    r'^\s*periodic\s*\(\s*(\d+)\s*(ms|s|min|h)\s*\)\s*$'
+    r'^\s*periodic\s*\(\s*(\d+)\s*(ms|s|min|h|d)\s*\)\s*$'
 )
 
 
@@ -743,12 +765,32 @@ def _build_norm_violation(data: dict) -> NormViolationSpec:
     )
 
 
+_EFFECT_KEYS = ('activate', 'suspend', 'resume', 'discharge', 'for')
+
+
 def _build_power_effects(data: dict) -> PowerEffects:
+    # for: a duration literal or a non-negative integer number of seconds,
+    # as for deadline:, but positive and in whole milliseconds; anything
+    # else is kept as written for `cadl check` (N-5).
+    raw_for = _get(data, 'for')
+    for_ms = invalid_for = None
+    if raw_for is not None:
+        if isinstance(raw_for, bool) or isinstance(raw_for, float):
+            ms = None
+        else:
+            ms = _duration_to_ms(raw_for)
+        if ms is None or ms <= 0:
+            invalid_for = _value_as_text(raw_for)
+        else:
+            for_ms = ms
     return PowerEffects(
         activate=_as_str_list(_get(data, 'activate')),
         suspend=_as_str_list(_get(data, 'suspend')),
         resume=_as_str_list(_get(data, 'resume')),
         discharge=_as_str_list(_get(data, 'discharge')),
+        suspend_for_ms=for_ms,
+        invalid_for=invalid_for,
+        unknown_keys=[str(k) for k in data if str(k) not in _EFFECT_KEYS],
     )
 
 
@@ -760,6 +802,10 @@ def _build_norm(data: dict) -> NormDef:
     deadline_ms = None if isinstance(raw_deadline, bool) else _duration_to_ms(raw_deadline)
     if deadline_ms is not None and deadline_ms < 0:
         deadline_ms = None
+
+    raw_limit = _get(data, 'limit')
+    limit = (raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool)
+             and raw_limit >= 1 else None)
 
     on_viol_data = _get(data, 'on_violation')
     effects_data = _get(data, 'effects')
@@ -792,6 +838,9 @@ def _build_norm(data: dict) -> NormDef:
             if raw_deadline is not None and deadline_ms is None
             else None
         ),
+        limit=limit,
+        invalid_limit=(_value_as_text(raw_limit)
+                       if raw_limit is not None and limit is None else None),
         on_violation=(
             _build_norm_violation(on_viol_data)
             if isinstance(on_viol_data, dict) else None

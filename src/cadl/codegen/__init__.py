@@ -20,7 +20,8 @@ AGENT_TARGETS = {"agent-rego", "agent-cedar"}
 
 
 def generate(sos: SoSDefinition, output_dir: Path, target: str = "python",
-             versions: list | None = None) -> None:
+             versions: list | None = None, split: str = "auto",
+             creation_gas_limit: int | None = -1, shared: bool = True) -> None:
     """Generate runtime code from a CADL SoS definition.
 
     Args:
@@ -36,6 +37,15 @@ def generate(sos: SoSDefinition, output_dir: Path, target: str = "python",
             with them the norms monitors of the "opa" and "solidity"
             targets and the lifecycle code of "unity-csharp" follow the
             version in force that the caller names (from cadl 0.3.36).
+        split: how the "solidity" target splits a contract whose norms
+            monitor is above a limit of the EVM ("auto", "groups" or
+            "off"; see `norms_monitors`, from cadl 0.3.55).
+        creation_gas_limit: the gas that the creation of a Solidity norms
+            monitor may take (default 2**24, EIP-7825; None: no limit).
+        shared: Solidity norms monitors with a shared model (see
+            `norms_monitors`; the default from cadl 0.3.55); False gives the
+            per-instance form, one contract per instance with the model in
+            its storage.
     """
     if target not in SUPPORTED_TARGETS:
         raise ValueError(f"Unsupported target: {target!r}. Choose from: {sorted(SUPPORTED_TARGETS)}")
@@ -60,7 +70,8 @@ def generate(sos: SoSDefinition, output_dir: Path, target: str = "python",
     # per contract (`norms_monitors`).
     from ..norms import norms_declared, temporal_items_omitted
     with temporal_items_omitted(norms_declared(sos)):
-        _generate_target(sos, output_dir, target, list(versions or []))
+        _generate_target(sos, output_dir, target, list(versions or []), split,
+                         creation_gas_limit, shared)
 
 
 def omitted_temporal_items(sos: SoSDefinition) -> list[tuple[str, str, str]]:
@@ -76,7 +87,9 @@ def omitted_temporal_items(sos: SoSDefinition) -> list[tuple[str, str, str]]:
     ]
 
 
-def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None) -> list[dict]:
+def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None,
+                   split: str = "auto", creation_gas_limit: int | None = -1,
+                   shared: bool = True) -> list[dict]:
     """The norms monitors that the OPA or Solidity target generates for a
     file that declares norms 0.1 (Appendix F, F.5; Appendix D), one entry
     per contract: ``{"contract", "file", "text", "reasons", "left_out"}``.
@@ -85,51 +98,212 @@ def norms_monitors(sos: SoSDefinition, target: str, versions: list | None = None
     not have in force follows the current regime (A.7.1, F.5); ``left_out`` lists the (key, position, text, reason) of the
     items the monitor leaves out. An empty list for other files and
     targets. With `versions` (the other versions of a run, K.11) each
-    monitor follows the version in force."""
+    monitor follows the version in force.
+
+    `split` (Solidity, from cadl 0.3.55): a contract whose monitor is
+    estimated above a limit of the EVM (EIP-170, EIP-3860, EIP-7825) gets
+    one monitor per part of its norms instead (`codegen.norms_split`):
+    "auto" (the default) puts the reference-closed groups of norms
+    together in as few parts as fit the limits, "groups" gives every group
+    its own monitor (whether or not the contract fits), "off" refuses the
+    contract. The entry of a part also has ``"part"`` (1, 2, ...),
+    ``"parts"`` (their number) and ``"norms"`` (the ids of its norms).
+    `creation_gas_limit` (Solidity): the gas that the creation of a monitor
+    may take, by its estimate; the default is the limit of one transaction
+    of EIP-7825 (2**24), None checks no gas.
+    `shared` (Solidity, from cadl 0.3.55): the monitor of a contract has a
+    shared model (data contracts, an implementation and
+    CadlNormsMonitorFactory, whose clones are the monitors of the
+    instances; docs/design/solidity-shared-model.md), with or without
+    regimes and versions; its entry has ``"shared": True``. It is the
+    default from cadl 0.3.55; with `shared` False each instance is one
+    contract that writes the model into its storage (the per-instance
+    form, simpler to deploy for a contract with few instances). A shared
+    model is not split by `split` "auto": its creation does not grow with
+    the model."""
     from ..norms import norms_declared
     from .norms_ir import NormsTargetUnsupported, check_versions, unsupported_items
     if target not in ("opa", "solidity") or not norms_declared(sos):
         return []
+    if split not in ("auto", "groups", "off"):
+        raise ValueError(f"split {split!r}: choose auto, groups or off")
+    if creation_gas_limit == -1:
+        from .solidity.norms_monitor_sol import CREATION_GAS_LIMIT
+        creation_gas_limit = CREATION_GAS_LIMIT
     versions = list(versions or [])
     if target == "opa":
-        from .opa.norms_monitor_rego import generate_norms_monitor_rego as gen
+        from .opa.norms_monitor_rego import (
+            generate_norms_monitor_rego, generate_norms_monitor_rego_versions,
+        )
         from .opa.norms_monitor_rego import monitor_filename, rego_ir as ir_of
-        if versions:
-            from .opa.norms_monitor_rego import generate_norms_monitor_rego_versions
 
-            def gen(sos, contract):
+        def gen(sos, contract, versions):
+            if versions:
                 return generate_norms_monitor_rego_versions(sos, contract, versions)
+            return generate_norms_monitor_rego(sos, contract)
     else:
-        from .solidity.norms_monitor_sol import generate_norms_monitor_sol as gen
+        from .solidity.norms_monitor_sol import (
+            generate_norms_monitor_sol, generate_norms_monitor_sol_versions,
+        )
         from .solidity.norms_monitor_sol import monitor_name, solidity_ir as ir_of
-        if versions:
-            from .solidity.norms_monitor_sol import generate_norms_monitor_sol_versions
 
-            def gen(sos, contract):
-                return generate_norms_monitor_sol_versions(sos, contract, versions)
+        def gen(sos, contract, versions):
+            if not versions:
+                if shared and _shareable(sos, contract, versions):
+                    from .solidity.norms_monitor_shared import generate_shared
+                    return generate_shared(sos, contract)
+                return generate_norms_monitor_sol(sos, contract, None, creation_gas_limit)
+            if shared and _shareable(sos, contract, versions):
+                from .solidity.norms_monitor_shared_versions import generate_shared_versions
+                return generate_shared_versions(sos, contract, versions)
+            return generate_norms_monitor_sol_versions(sos, contract, versions, None,
+                                                       creation_gas_limit)
 
         def monitor_filename(contract_id: str) -> str:
             return f"{monitor_name(contract_id)}.sol"
-    out = []
-    for contract in sos.contracts:
+    def monitors_of(base: SoSDefinition, contract, vers: list, check: bool) -> list[dict]:
         entry = {"contract": contract.id, "file": monitor_filename(contract.id),
                  "text": None, "reasons": [], "left_out": []}
         try:
             # a contract whose running instances switch to this version (K.11),
             # unless the monitor is given the other versions of the run
-            if not versions:
-                check_versions(sos, contract, target)
-            ir = ir_of(sos, contract)
+            if check and not vers:
+                check_versions(base, contract, target)
+            ir = ir_of(base, contract)
             entry["left_out"] = unsupported_items(ir)
-            entry["text"] = gen(sos, contract)
+            if target == "solidity" and split == "groups":
+                parts = _solidity_parts(base, contract, vers, split, creation_gas_limit, shared)
+                if parts:
+                    return parts
+            entry["text"] = gen(base, contract, vers)
+            if target == "solidity":
+                entry["shared"] = "contract CadlNormsMonitorFactory" in entry["text"]
+        except NormsTargetUnsupported as e:
+            from .norms_ir import MonitorTooLarge
+            if isinstance(e, MonitorTooLarge) and split == "auto":
+                parts = _solidity_parts(base, contract, vers, split, creation_gas_limit, shared)
+                if parts:
+                    return parts
+            entry["reasons"] = e.reasons
+        return [entry]
+
+    added = _added_contracts(sos, versions)
+    added_ids = {cid for cid, _ in added}
+    out = []
+    for contract in sos.contracts:
+        if contract.id in added_ids:
+            continue        # its monitor follows the versions from the one that adds it
+        out += monitors_of(sos, contract, versions, True)
+    for contract_id, own in added:
+        # a contract that a later version adds (K.11): its instances start
+        # under that version or a later one, so its monitor follows the
+        # versions from the one that adds it, whichever version is FILE
+        contract = next(c for c in own[0].contracts if c.id == contract_id)
+        out += monitors_of(own[0], contract, own[1:], False)
+    return out
+
+
+def _shareable(sos: SoSDefinition, contract, versions: list) -> bool:
+    """Whether the shared model covers the monitor of the contract (cadl
+    0.3.55: every monitor, with or without regimes and versions)."""
+    return True
+
+
+def _solidity_parts(sos: SoSDefinition, contract, versions: list, split: str,
+                    creation_gas_limit: int | None, shared: bool = False) -> list[dict]:
+    """The Solidity monitors of the parts of the norms of `contract` (see
+    `norms_monitors`); empty when the norms form one group, so that the
+    contract keeps the refusal of its monitor."""
+    from .norms_ir import NormsTargetUnsupported, unsupported_items
+    from .norms_split import norm_groups, part_of, sos_with
+    from .solidity.norms_monitor_sol import (
+        generate_norms_monitor_sol, generate_norms_monitor_sol_versions, solidity_ir,
+    )
+    from .emitter import sanitize_id
+    others = [next((c for c in v.contracts if c.id == contract.id), None) for v in versions]
+    groups = norm_groups([contract] + [c for c in others if c is not None])
+    if len(groups) < 2:
+        return []
+
+    def make(ids: list[str], first: bool, name: str | None) -> tuple[str, dict]:
+        part = part_of(contract, ids, first)
+        psos = sos_with(sos, part)
+        if shared and _shareable(psos, part, versions):
+            from .solidity.norms_monitor_shared import generate_shared
+            return generate_shared(psos, part, name), solidity_ir(psos, part)
+        if not versions:
+            return (generate_norms_monitor_sol(psos, part, name, creation_gas_limit),
+                    solidity_ir(psos, part))
+        pvers = [v if c is None else sos_with(v, part_of(c, ids, first))
+                 for v, c in zip(versions, others)]
+        if shared and _shareable(psos, part, pvers):
+            from .solidity.norms_monitor_shared_versions import generate_shared_versions
+            return generate_shared_versions(psos, part, pvers, name), solidity_ir(psos, part)
+        return (generate_norms_monitor_sol_versions(psos, part, pvers, name, creation_gas_limit),
+                solidity_ir(psos, part))
+
+    parts: list[list[str]] = []
+    if split == "groups":
+        parts = [list(g) for g in groups]
+    else:
+        current: list[str] = []
+        for g in groups:
+            trial = current + g
+            try:
+                make(trial, not parts, None)
+                current = trial
+            except NormsTargetUnsupported:
+                # too large, mostly; the part is then reported below
+                if current:
+                    parts.append(current)
+                current = list(g)
+        parts.append(current)
+    out = []
+    for k, ids in enumerate(parts, start=1):
+        name = f"{sanitize_id(contract.id)}Part{k}NormsMonitor"
+        entry = {"contract": contract.id, "file": f"{name}.sol", "text": None,
+                 "reasons": [], "left_out": [], "part": k, "parts": len(parts), "norms": ids}
+        try:
+            text, ir = make(ids, k == 1, name)
+            entry["left_out"] = unsupported_items(ir)
+            entry["text"] = text
+            entry["shared"] = "contract CadlNormsMonitorFactory" in text
         except NormsTargetUnsupported as e:
             entry["reasons"] = e.reasons
         out.append(entry)
     return out
 
 
+def _added_contracts(sos: SoSDefinition, versions: list) -> list:
+    """(contract id, the versions from the one that adds it to the last) for
+    each contract with norms that the first version of the run does not have
+    and a later version adds (Appendix K, K.11), in the order of the
+    sequence, whichever of the versions `sos` is. A contract that a version
+    adds and a later one removes again is left out (the monitors follow a
+    contract to the last version of the run)."""
+    if not versions:
+        return []
+    from ..norms_eval import NormsEvalError, VersionChain, version_info
+    try:
+        order = [i.sos for i in VersionChain([version_info(s) for s in [sos, *versions]]).infos]
+    except NormsEvalError:
+        return []           # the monitors of `sos` report the error
+    have = {c.id for c in order[0].contracts}
+    out, seen = [], set()
+    for k, vs in enumerate(order):
+        for c in vs.contracts:
+            if c.id in have or c.id in seen or not c.norms:
+                continue
+            seen.add(c.id)
+            own = order[k:]
+            if all(any(x.id == c.id for x in v.contracts) for v in own):
+                out.append((c.id, own))
+    return out
+
+
 def _generate_target(sos: SoSDefinition, output_dir: Path, target: str,
-                     versions: list | None = None) -> None:
+                     versions: list | None = None, split: str = "auto",
+                     creation_gas_limit: int | None = -1, shared: bool = True) -> None:
     versions = list(versions or [])
     if versions and target not in ("solidity", "opa", "unity-csharp"):
         raise ValueError(f"target {target!r} does not take the other versions of a run "
@@ -139,7 +313,7 @@ def _generate_target(sos: SoSDefinition, output_dir: Path, target: str,
         _generate_python(sos, output_dir)
     elif target == "solidity":
         from .solidity import generate_solidity
-        monitors = norms_monitors(sos, target, versions)
+        monitors = norms_monitors(sos, target, versions, split, creation_gas_limit, shared)
         generate_solidity(sos, output_dir)
         _write_monitors(output_dir, monitors)
     elif target == "opa":

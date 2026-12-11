@@ -56,8 +56,17 @@ def _next_deadline(eng, t: float):
         return None
     due = [t + max(x.deadline - x.elapsed(t), 0.0) for x in eng.norms
            if x.state == "active" and not x.frozen and x.deadline is not None
-           and x.d.kind in ("obligation", "prohibition") and x.elapsed(t) <= x.deadline + 1e-9]
+           and x.d.kind in ("obligation", "prohibition", "permission") and x.elapsed(t) <= x.deadline + 1e-9]
+    due += _after_periods(eng, t)
     return _round(min(due)) if due else None
+
+
+def _after_periods(eng, t) -> list:
+    """The deadlines of the suspended obligations and prohibitions whose
+    suspension has a period (effects.for): that long after the period."""
+    return [x.resume_at + max(x.deadline - x.elapsed(t), 0) for x in eng.norms
+            if x.state == "suspended" and x.resume_at is not None and not x.frozen
+            and x.deadline is not None and x.d.kind in ("obligation", "prohibition")]
 
 
 def _round(x):
@@ -222,7 +231,8 @@ def _regime_deadline(eng, o):
     c = o.c
     due = [c + max(x.deadline - x.elapsed(c), 0) for x in eng.norms
            if x.state == "active" and not x.frozen and x.deadline is not None
-           and x.d.kind in ("obligation", "prohibition") and x.elapsed(c) <= x.deadline]
+           and x.d.kind in ("obligation", "prohibition", "permission") and x.elapsed(c) <= x.deadline]
+    due += _after_periods(eng, c)
     return _round(min(due) - c + o.t) if due else None
 
 
@@ -677,6 +687,14 @@ def _flat(prefix: str, obj: dict, out: list) -> None:
             out.append(sol_value(key, v))
 
 
+def _sol_args(args) -> list:
+    """The arguments of a message: positional ones without a name, named
+    ones (an object) with their names."""
+    if isinstance(args, dict):
+        return [sol_value(k, v) for k, v in args.items()]
+    return [sol_value("", a) for a in args]
+
+
 def sol_run(lines: list, quantities: list) -> dict:
     """A trace as the calls of the Solidity monitor."""
     recs = records(lines)
@@ -690,7 +708,7 @@ def sol_run(lines: list, quantities: list) -> dict:
     steps = []
     for rec in recs:
         values = [sol_value(k, v) for k, v in rec.get("values", {}).items()]
-        msgs = [[m["from"], m["to"], m["name"], [sol_value("", a) for a in m.get("args", [])]]
+        msgs = [[m["from"], m["to"], m["name"], _sol_args(m.get("args", []))]
                 for m in rec.get("messages", [])]
         steps.append({"observe": [fixed(rec["t"], "t"), values, msgs, "state" in rec,
                                   rec.get("state", ""), rec.get("end") is True]})
@@ -711,14 +729,21 @@ def sol_run_regimes(lines: list, quantities: list) -> dict:
 
 
 def run_evm(compiled: dict, monitor: str, runs: list, tmp: Path, ctor_args: int = 1,
-            ids: bool = False) -> list:
-    libs = ["Monitor.sol:CadlNormsValues", "Monitor.sol:CadlNormsEval",
+            ids: bool = False, shared: dict | None = None) -> list:
+    # the compiled contents and terms of a shared model (CadlNormsCompiled<k>,
+    # CadlNormsTerms<k>), read by CadlNormsEval and CadlNormsActs
+    comp = [c for kind in ("Compiled", "Terms")
+            for c in sorted((c for c in compiled if re.fullmatch(rf"Monitor\.sol:CadlNorms{kind}\d+", c)),
+                            key=lambda c: int(re.search(r"\d+$", c).group()))]
+    libs = ["Monitor.sol:CadlNormsValues", *comp, "Monitor.sol:CadlNormsEval",
             "Monitor.sol:CadlNormsWindows", "Monitor.sol:CadlNormsMulti",
             "Monitor.sol:CadlNormsItems", "Monitor.sol:CadlNormsActs"]
     if "Monitor.sol:CadlNormsVersions" in compiled:
         libs.append("Monitor.sol:CadlNormsVersions")
     job = {"contracts": compiled, "libraries": libs, "monitor": monitor, "runs": runs,
            "ctor_args": ctor_args, "ids": ids}
+    if shared is not None:
+        job["shared"] = shared
     tmp.mkdir(parents=True, exist_ok=True)
     (tmp / "job.json").write_text(json.dumps(job), encoding="utf-8")
     proc = subprocess.run([evm_python(), "-I", str(HERE / "norms_evm_driver.py"),
@@ -726,6 +751,12 @@ def run_evm(compiled: dict, monitor: str, runs: list, tmp: Path, ctor_args: int 
                           capture_output=True, text=True)
     assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-3000:]
     return json.loads((tmp / "out.json").read_text(encoding="utf-8"))
+
+
+def deployment(tmp: Path) -> dict:
+    """{"gas", "initcode"} of the creation of the monitor of the last
+    `run_evm` in `tmp`."""
+    return json.loads((tmp / "out.json.deploy.json").read_text(encoding="utf-8"))
 
 
 def sol_snapshot(r: dict, ids: list, skip: set) -> dict:
@@ -777,3 +808,45 @@ def sol_results(raw: list, runs: list, ids: list, skip: set = frozenset()) -> li
         else:
             out.append({"steps": snaps, "finish": None})
     return out
+
+
+_CHAIN_SCRIPT = r"""
+import json, sys
+from eth_abi import encode
+from eth_utils import keccak
+job = json.load(open(sys.argv[1]))
+fns = {x["name"]: x for x in job["abi"] if x.get("type") == "function"}
+def types(inputs):
+    out = []
+    for x in inputs:
+        t = x["type"]
+        if t.startswith("tuple"):
+            t = "(" + ",".join(types(x["components"])) + ")" + t[len("tuple"):]
+        out.append(t)
+    return out
+res = []
+for name, args in job["calls"]:
+    ts = types(fns[name]["inputs"])
+    data = keccak(text=name + "(" + ",".join(ts) + ")")[:4] + encode(ts, args)
+    res.append("0x" + keccak(data).hex().removeprefix("0x"))
+links = []
+for prev, inp, st in job["links"]:
+    b = encode(["bytes32", "bytes32", "bytes32"],
+               [bytes.fromhex(x.removeprefix("0x")) for x in (prev, inp, st)])
+    links.append("0x" + keccak(b).hex().removeprefix("0x"))
+json.dump({"inputs": res, "links": links}, open(sys.argv[2], "w"))
+"""
+
+
+def commitment_hashes(abi: list, calls: list, links: list, tmp: Path) -> dict:
+    """With the EVM's Python: the hash of the calldata of each call (name,
+    args) of the monitor, and keccak256(abi.encode(prev, input, state)) of
+    each link, for the commitments of CadlNormsActs.commit."""
+    tmp.mkdir(parents=True, exist_ok=True)
+    (tmp / "chain.py").write_text(_CHAIN_SCRIPT, encoding="utf-8")
+    (tmp / "chain.json").write_text(json.dumps({"abi": abi, "calls": calls, "links": links}),
+                                    encoding="utf-8")
+    proc = subprocess.run([evm_python(), "-I", str(tmp / "chain.py"), str(tmp / "chain.json"),
+                           str(tmp / "chain.out.json")], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    return json.loads((tmp / "chain.out.json").read_text(encoding="utf-8"))

@@ -61,7 +61,7 @@ _NODE_CLASSES = (
     "Identifier", "IntLiteral", "FloatLiteral", "BoolLiteral", "StringLiteral",
     "DurationLiteral", "DistLiteral", "ListLiteral", "RangeExpr", "ActorRef",
     "MemberAccess", "FunctionCall", "BinaryOp", "UnaryOp", "QuantifiedExpr",
-    "Comprehension", "LifecycleSpec", "NormViolationSpec", "PowerEffects",
+    "Conditional", "Comprehension", "LifecycleSpec", "NormViolationSpec", "PowerEffects",
     "DenialRecovery", "NormDef", "CountsAsDef", "ContractDef",
 )
 # Copied from cadl/norms.py, with the module-level names they use.
@@ -170,6 +170,9 @@ def _encode(value: Any) -> Any:
         return value
     if isinstance(value, list):
         return [_encode(v) for v in value]
+    if isinstance(value, dict) and all(isinstance(k, str) for k in value):
+        # the named arguments of a call (FunctionCall.kwargs)
+        return {"##": [[k, _encode(v)] for k, v in value.items()]}
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         name = type(value).__name__
         if name not in _NODE_CLASSES:
@@ -193,6 +196,10 @@ def _contract_model(contract: ContractDef) -> dict:
         "guarantee": [{"text": item_text(e), "expr": _encode(e)} for e in contract.guarantee],
         "norms": [_encode(d) for d in contract.norms],
         "counts_as": [_encode(r) for r in contract.counts_as],
+        # purpose 0.1 (Appendix M, M.9): the interests and the basis of each
+        # norm, which the monitor writes into the records of its verdicts
+        "purpose": {d.id: d._purpose for d in contract.norms
+                    if getattr(d, "_purpose", None) is not None},
     }
 
 
@@ -235,6 +242,7 @@ def build_model(sos: SoSDefinition) -> dict:
     if not norms_declared(sos):
         raise NormsMonitorError("norms monitor: the file does not declare 'norms: 0.1' "
                                 "under extensions:")
+    norms_eval.attach_purpose(sos)
     model = {
         "norms_version": "0.1",
         "actors": [_encode(dataclasses.replace(a.id, loc=None)) for a in sos.actors],

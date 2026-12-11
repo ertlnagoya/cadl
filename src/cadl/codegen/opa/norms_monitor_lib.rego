@@ -246,6 +246,13 @@ not3(v) := v if {
 	v == true
 } else := true
 
+# if c then a else b: no value while the condition has none
+ite3(c, a, b) := c if {
+	is_mark(c)
+} else := a if {
+	c == true
+} else := b
+
 plain(v) := v["$sym"] if {
 	vk(v) == "S"
 } else := v
@@ -452,7 +459,7 @@ lc := model.lifecycle
 
 init_norm(i, nd) := {
 	"id": nd.id, "state": "inactive", "verdict": "pending", "at": null, "act": null,
-	"since": null, "before": qz, "from": 0, "cands": [],
+	"since": null, "before": qz, "from": 0, "cands": [], "ru": null,
 }
 
 init_item := {"value": null, "seen": false, "verdict": "pending", "time": null}
@@ -681,10 +688,25 @@ args_ok(_, term, _) if term.args == null
 
 args_ok(j, term, m) if {
 	term.args != null
+	object.get(term, "arg_names", null) == null
+	is_array(m.args)
 	want := msg_args[j]
 	count(want) == count(m.args)
 	every i, w in want {
 		eq_raw(w, m.args[i]) == true
+	}
+}
+
+# named arguments (F.3): the message has each of them, with an equal value,
+# in an object; it may have others
+args_ok(j, term, m) if {
+	names := object.get(term, "arg_names", null)
+	names != null
+	is_object(m.args)
+	want := msg_args[j]
+	every i, w in want {
+		has(m.args, names[i])
+		eq_raw(w, m.args[names[i]]) == true
 	}
 }
 
@@ -778,7 +800,20 @@ setst(rec, new, tt, k, fa) := object.union(rec, {
 	"at": at_of(rec, new, tt),
 	"act": at_of({"at": rec.act}, new, k),
 	"cands": cands_of(rec, new),
+	"ru": null,
 })
+
+# The end of the period of a suspension (effects.for): a suspended norm whose
+# resumption time `ru` is at or before tt becomes active as of `ru`, before
+# anything else of the observation (docs/design/suspend-period.md). A state
+# stored without `ru` reads it as null.
+resume_rec(rec, tt, k, fa) := setst(rec, "active", rec.ru, k, fa) if {
+	rec.state == "suspended"
+	object.get(rec, "ru", null) != null
+	qle(rec.ru, tt)
+} else := rec
+
+resumed(norms, tt, k, fa) := [resume_rec(rec, tt, k, fa) | some rec in norms]
 
 since_of(rec, new, tt) := tt if {
 	new == "active"
@@ -798,7 +833,7 @@ set_now(rec, new) := setst(rec, new, tq, n, FA)
 # step 0: the norms without trigger that are not activated by a violation or power
 N0 := [start_norm(S.norms[i], nd) | some i, nd in model.norms] if {
 	first
-} else := S.norms
+} else := resumed(S.norms, tq, n, FA)
 
 start_norm(rec, nd) := set_now(rec, "active") if {
 	nd.trigger == null
@@ -876,14 +911,29 @@ exercised := [{"t": t, "power": model.norms[h].id, "performer": a.perf, "act": a
 	some h in holders(a)
 ]
 
-ops := [[target, kname] |
+ops := [[target, kname, op_period(h, kname)] |
 	some a in acts
 	some h in holders(a)
 	some kname in _KINDS
 	some target in model.norms[h].effects[kname]
 ]
 
+op_period(h, kname) := object.get(model.norms[h], "suspend_for", null) if {
+	kname == "suspend"
+} else := null
+
 power_seq(i) := [o[1] | some o in ops; o[0] == i]
+
+# the period of the suspension that leaves norm i suspended after step 2:
+# that of the first suspend after the last resume (a later suspend of a
+# suspended norm does nothing, F.5 item 7)
+power_period(i) := p if {
+	seq := [o | some o in ops; o[0] == i]
+	res := [j | some j, o in seq; o[1] == "resume"]
+	lo := max(array.concat([0 - 1], res)) + 1
+	sus := [o[2] | some j, o in seq; j >= lo; o[1] == "suspend"]
+	p := sus[0]
+} else := null
 
 first_index(seq, x) := min([i | some i, v in seq; v == x])
 
@@ -911,7 +961,22 @@ power_apply(rec, seq) := rec if {
 	rec.state in {"active", "suspended"}
 } else := rec
 
-N1 := [power_apply(N0[i], power_seq(i)) | some i, _ in model.norms]
+N1 := [timed(N0[i], power_apply(N0[i], power_seq(i)), i) | some i, _ in model.norms]
+
+# a norm that step 2 suspends (from active, also after resuming it) gets the
+# resumption time of the period of that suspension, or none
+timed(before, after, i) := object.union(after, {"ru": ru_after(i)}) if {
+	after.state == "suspended"
+	resuspended(before, i)
+} else := after
+
+resuspended(before, i) if before.state != "suspended"
+
+resuspended(before, i) if "resume" in power_seq(i)
+
+ru_after(i) := qadd(tq, power_period(i)) if {
+	power_period(i) != null
+} else := null
 
 # --- triggers (step 3) ---------------------------------------------------------
 
@@ -962,9 +1027,51 @@ content_judge(rec, i, nd) := set_now(rec, "fulfilled") if {
 
 undecided(i, cands) := [k | some k in cands; vk(cval(i, k)) == "D"]
 
-judge_content(rec, i, nd) := content_judge(rec, i, nd) if {
+judge_content(rec, i, nd) := limit_judge(rec, nd) if {
+	rec.state == "active"
+	nd.limit != null
+} else := content_judge(rec, i, nd) if {
 	rec.state == "active"
 	nd.kind in {"obligation", "prohibition"}
+} else := set_now(rec, "discharged") if {
+	# a permission lapses when its deadline has passed (F.5, item 4)
+	rec.state == "active"
+	nd.kind == "permission"
+	nd.deadline != null
+	not is_open(rec, nd)
+} else := rec
+
+# `limit:` (F.5, item 9): each occurrence of the content in the window
+# counts; the count is kept in the record
+occurrences(j) := count(msg_matches[j]) if {
+	model.terms[j].kind == "message"
+	not model.terms[j].error
+} else := count([e | some e in created; e.name == model.terms[j].text]) if {
+	model.terms[j].kind == "event"
+	not model.terms[j].error
+} else := 0
+
+new_occurrences(rec, nd) := occurrences(nd.content) if {
+	is_open(rec, nd)
+} else := 0
+
+limit_judge(rec, nd) := limit_decide(object.union(rec, {"count": object.get(rec, "count", 0) + new_occurrences(rec, nd)}), nd, new_occurrences(rec, nd))
+
+limit_decide(rec, nd, new) := set_now(rec, "violated") if {
+	nd.kind == "prohibition"
+	new > 0
+	rec.count > nd.limit
+} else := set_now(rec, "fulfilled") if {
+	nd.kind == "prohibition"
+	not is_open(rec, nd)
+} else := set_now(rec, "discharged") if {
+	nd.kind == "permission"
+	rec.count >= nd.limit
+} else := set_now(rec, "discharged") if {
+	# a permission lapses when its deadline has passed (F.5, item 4)
+	nd.kind == "permission"
+	nd.deadline != null
+	not is_open(rec, nd)
 } else := rec
 
 judge_until(rec, nd) := set_now(rec, "discharged") if {
@@ -1002,12 +1109,13 @@ rep_earlier(vp, r) if {
 	model.norms[v].reparation == r
 }
 
-violation_rec(v, activated, transition) := {
+# with the interests and the basis of the norm (purpose 0.1, Appendix M, M.9)
+violation_rec(v, activated, transition) := object.union({
 	"t": t, "norm": model.norms[v].id, "severity": model.norms[v].severity,
 	"verdict": N3[v].verdict, "sanction": model.norms[v].sanction,
 	"reparation": model.norms[v].reparation_id, "reparation_activated": activated,
 	"transition": transition,
-}
+}, model.norms[v].purpose)
 
 transition_of(v) := model.norms[v].transition if {
 	model.norms[v].transition != null
@@ -1074,11 +1182,11 @@ settle(rec, nd, tt, k, fa) := rec if {
 
 settled(norms, tt, k, fa) := [settle(norms[i], nd, tt, k, fa) | some i, nd in model.norms]
 
-late_violations(before, after, tt) := [{
+late_violations(before, after, tt) := [object.union({
 	"t": qf(tt), "norm": nd.id, "severity": nd.severity, "verdict": after[i].verdict,
 	"sanction": nd.sanction, "reparation": nd.reparation_id,
 	"reparation_activated": false, "transition": null,
-} |
+}, nd.purpose) |
 	some i, nd in model.norms
 	after[i].state == "violated"
 	before[i].state != "violated"
@@ -1206,15 +1314,29 @@ ok_of(st) := false if {
 
 due(rec, nd, tt) := qadd(tt, qmax0(qsub(nd.deadline, elapsed(rec, tt))))
 
+# the times at which the deadlines pass (on the time of the core), of the
+# norms `norms` of the model: those of the active obligations,
+# prohibitions and permissions whose deadline has not yet been found to
+# have passed, and those of the suspended obligations and prohibitions
+# whose suspension has a period, which pass that long after the period
+# ends (docs/design/suspend-period.md)
+dues_of(st, norms) := array.concat([due(st.norms[i], nd, st.t) |
+	some i, nd in norms
+	nd.deadline != null
+	nd.kind in {"obligation", "prohibition", "permission"}
+	st.norms[i].state == "active"
+	qle(elapsed(st.norms[i], st.t), nd.deadline)
+], [qadd(st.norms[i].ru, qmax0(qsub(nd.deadline, st.norms[i].before))) |
+	some i, nd in norms
+	nd.deadline != null
+	nd.kind in {"obligation", "prohibition"}
+	st.norms[i].state == "suspended"
+	object.get(st.norms[i], "ru", null) != null
+])
+
 next_deadline(st) := qf(first) if {
 	not st.ended
-	dues := [due(st.norms[i], nd, st.t) |
-		some i, nd in model.norms
-		nd.deadline != null
-		nd.kind in {"obligation", "prohibition"}
-		st.norms[i].state == "active"
-		qle(elapsed(st.norms[i], st.t), nd.deadline)
-	]
+	dues := dues_of(st, model.norms)
 	some first in dues
 	every d in dues {
 		qle(first, d)
@@ -1280,7 +1402,7 @@ step_result := {
 }
 
 # end() of the Python monitor: settle at the last observation received
-finish_norms := settled(S.norms, S.t, S.n - 1, S.failed_at)
+finish_norms := settled(resumed(S.norms, S.t, S.n - 1, S.failed_at), S.t, S.n - 1, S.failed_at)
 
 finish_state := object.union(S, {
 	"ended": true, "end_index": S.n - 1, "buffer": [],
@@ -1447,12 +1569,13 @@ errs[10] := "a message is an object with from, to, name and optional args" if {
 	is_array(obs.messages)
 	some m in obs.messages
 	not regex.match(_NAME_RE, m.name)
-} else := "'args' of a message must be a list" if {
+} else := "'args' of a message must be a list (positional arguments) or an object (named arguments)" if {
 	not finishing
 	is_array(obs.messages)
 	some m in obs.messages
 	has(m, "args")
 	not is_array(m.args)
+	not is_object(m.args)
 }
 
 errs[11] := "'state' must be a string" if {

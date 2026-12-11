@@ -14,6 +14,7 @@ from .ast_nodes import (
     BinaryOp,
     BoolLiteral,
     Comprehension,
+    Conditional,
     DurationLiteral,
     FloatLiteral,
     FunctionCall,
@@ -65,7 +66,7 @@ def actor_ref_to_source(ref: ActorRef) -> str:
 
 
 def _precedence(expr: Any) -> int:
-    if isinstance(expr, QuantifiedExpr):
+    if isinstance(expr, (QuantifiedExpr, Conditional)):
         return _PREC_QUANTIFIER
     if isinstance(expr, BinaryOp):
         return _BINARY_PREC.get(expr.op, _PREC_ATOM)
@@ -97,8 +98,9 @@ def _render(expr: Any, nested: bool) -> str:
     if isinstance(expr, MemberAccess):
         return f"{actor_ref_to_source(expr.obj)}.{expr.member}"
     if isinstance(expr, FunctionCall):
-        args = ", ".join(_render(a, nested=True) for a in expr.args)
-        return f"{expr.name}({args})"
+        args = [_render(a, nested=True) for a in expr.args]
+        args += [f"{k} = {_render(v, nested=True)}" for k, v in (expr.kwargs or {}).items()]
+        return f"{expr.name}({', '.join(args)})"
     if isinstance(expr, BinaryOp):
         prec = _precedence(expr)
         if prec == _PREC_COMPARISON:
@@ -117,6 +119,9 @@ def _render(expr: Any, nested: bool) -> str:
             domain = _child(expr.domain, _PREC_ADD)
         element = _child(expr.element, _PREC_OR)
         return f"{element} for {expr.variable} in {domain}"
+    if isinstance(expr, Conditional):
+        return (f"if {_child(expr.cond, _PREC_OR)} then {_child(expr.then, _PREC_OR)} "
+                f"else {_render(expr.else_, nested=True)}")
     if isinstance(expr, QuantifiedExpr):
         keyword = "for all" if expr.quantifier == "for_all" else "exists"
         domain = _render(expr.domain, nested=True)

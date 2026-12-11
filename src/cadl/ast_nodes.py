@@ -70,7 +70,7 @@ class StringLiteral:
 @dataclass
 class DurationLiteral:
     value: int
-    unit: str  # "ms", "s", "min", "h"
+    unit: str  # "ms", "s", "min", "h", "d"
     loc: SourceLocation | None = None
 
 
@@ -114,6 +114,16 @@ class FunctionCall:
     name: str
     args: list[Expression]
     loc: SourceLocation | None = None
+    # named arguments (name = value), only in the message of a message
+    # event (F.3); None when there are none
+    kwargs: dict[str, Expression] | None = None
+
+
+@dataclass
+class NamedArg:
+    """A named argument while a call is parsed (folded into FunctionCall.kwargs)."""
+    name: str
+    value: Expression
 
 
 @dataclass
@@ -141,6 +151,16 @@ class QuantifiedExpr:
 
 
 @dataclass
+class Conditional:
+    """``if cond then then else else_``: the value of `then` when `cond`
+    holds, else that of `else_` (A.10)."""
+    cond: Expression
+    then: Expression
+    else_: Expression
+    loc: SourceLocation | None = None
+
+
+@dataclass
 class Comprehension:
     """Aggregate argument: ``element for variable in domain``."""
     element: Expression
@@ -153,7 +173,7 @@ Expression = Union[
     IntLiteral, FloatLiteral, BoolLiteral, StringLiteral,
     DurationLiteral, DistLiteral, ListLiteral,
     ActorRef, MemberAccess, FunctionCall,
-    BinaryOp, UnaryOp, QuantifiedExpr, Identifier, Comprehension,
+    BinaryOp, UnaryOp, QuantifiedExpr, Identifier, Comprehension, Conditional,
 ]
 
 
@@ -345,6 +365,13 @@ class PowerEffects:
     suspend: list[str] = field(default_factory=list)
     resume: list[str] = field(default_factory=list)
     discharge: list[str] = field(default_factory=list)
+    # `for:`: the period of the suspensions this power makes, in
+    # milliseconds (None: until resumed); see docs/design/suspend-period.md.
+    suspend_for_ms: int | None = None
+    # A `for:` that is not a positive duration, as written (N-5).
+    invalid_for: str | None = None
+    # Keys of `effects:` that are none of the above, as written (N-5).
+    unknown_keys: list[str] = field(default_factory=list)
 
 
 # === Agent governance extension (Appendix G, agents 0.1) ===
@@ -407,6 +434,11 @@ class NormDef:
     deadline_text: str | None = field(default=None, compare=False, repr=False)
     # A `deadline:` that is not a duration, kept as written for `cadl check`.
     invalid_deadline: str | None = None
+    # `limit:` of a permission or prohibition: the number of occurrences of
+    # its content that it allows (N-20); None when absent.
+    limit: int | None = None
+    # A `limit:` that is not an integer of at least 1, kept as written.
+    invalid_limit: str | None = None
     on_violation: NormViolationSpec | None = None
     effects: PowerEffects | None = None
     on_amendment: str = "carry_over"   # "carry_over" | "discharge" | "transform"

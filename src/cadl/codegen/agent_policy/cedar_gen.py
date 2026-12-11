@@ -32,6 +32,24 @@ def generate_agent_cedar(sos: SoSDefinition, output_dir: Path) -> None:
         json.dumps(table, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def uncovered_norms(sos: SoSDefinition) -> list[str]:
+    """Warnings for the norms that the Cedar policies do not cover: those
+    that are not static (a trigger, until:, a deadline, a power or a
+    reparation sets their in-force flag at run time, G.10). Empty when
+    every norm that takes part in the boundary decision is static."""
+    policy = build_policy(sos, regimes=True)
+    out = []
+    for c in policy["contracts"]:
+        kinds = {n["id"]: n["kind"] for n in c["norms"]}
+        for nid in c["non_static"]:
+            effect = ("agent_policy.cedar does not enforce it"
+                      if kinds[nid] == "prohibition"
+                      else "it allows nothing in agent_policy.cedar")
+            out.append(f"{c['id']}.{nid}: the {kinds[nid]} is not static (its in-force "
+                       f"flag is state of the runtime, G.10), so {effect}")
+    return out
+
+
 # --- Cedar expressions ----------------------------------------------------------
 
 def _actor(text: str) -> str:
@@ -92,6 +110,38 @@ def _server_ref(name: str, decl: dict) -> dict:
     return {"name": name, "kind": "all" if decl["indexed"] else "plain"}
 
 
+def _args_cond(norm: dict) -> str | None:
+    """The arguments of a static norm (G.4) as a test on `context.args`: a
+    record with the named arguments under their names and the positional
+    ones under "0", "1", ..., with their number in `context.args_count`. A
+    static norm compares literals only (a name makes it not static). A
+    request without `context.args` matches unknown, resolved fail-closed:
+    a prohibition applies and a permission does not. Cedar has no decimal
+    numbers, so a decimal literal is unknown as well."""
+    spec = norm.get("args")
+    if spec is None:
+        return None
+    conds = []
+    if spec["kind"] == "list":
+        conds.append(f"context has args_count && context.args_count == {spec['count']}")
+    unknown = False
+    for key, item in spec["items"]:
+        value = item["lit"]
+        if isinstance(value, float):
+            unknown = True
+            continue
+        k = json.dumps(str(key), ensure_ascii=False)
+        conds.append(f"context.args has {k} && context.args[{k}] == "
+                     f"{json.dumps(value, ensure_ascii=False)}")
+    if norm["kind"] == "prohibition":
+        if unknown:
+            return None
+        return "(!(context has args) || (" + " && ".join(conds) + "))"
+    if unknown:
+        return "false"
+    return "(context has args && " + " && ".join(conds) + ")"
+
+
 def _norm_cond(norm: dict) -> str:
     """A static norm applies: the content matches and the sender is the bearer."""
     conds = [_ref_cond(norm["sender"], "principal")]
@@ -99,6 +149,9 @@ def _norm_cond(norm: dict) -> str:
         conds.append(_ref_cond(norm["bearer"], "principal"))
     conds.append(f"action == {_action(norm['name'])}")
     conds.append(_ref_cond(norm["receiver"], "resource"))
+    args = _args_cond(norm)
+    if args is not None:
+        conds.append(args)
     return " && ".join(conds)
 
 
@@ -322,6 +375,12 @@ def _readme(policy, non_static, no_effect, delegable, several) -> list[str]:
             "// and a request without a regime of the file is denied (forbid \"regime\").",
             "// The test reads context.regime only after `context has regime`, so it",
             "// does not raise an evaluation error."]),
+        *([] if not any(n.get("args") for c in policy["contracts"] for n in c["norms"]) else [
+            "// Context: {\"args\": {...}} with the arguments of the message (G.4): the",
+            "// named arguments under their names; positional ones under \"0\", \"1\", ...",
+            "// with their number in \"args_count\". Without \"args\" a norm that compares",
+            "// arguments matches unknown: a prohibition applies and a permission does",
+            "// not (fail-closed)."]),
         "// A member of an actor set is CADL::Actor::\"NAME[3]\" and MUST be stored",
         "// with the parent CADL::ActorSet::\"NAME\"; a policy about the set does not",
         f"// match a member stored without it. {TABLE_FILENAME} lists the",

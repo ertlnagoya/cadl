@@ -17,6 +17,374 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   not broken. The traces are traces of `cadl norms-eval`. Up to now
   `sim-gen` wrote only the configuration of an external simulator.
 
+### Fixed
+
+- `cadl codegen -t opa|solidity` with `--version`: a contract that a
+  later version adds got a norms monitor only when FILE was the first
+  version. With a later version as FILE, the targets warned that the
+  earlier version has no such contract and wrote no monitor. The
+  monitors are now the same whichever version is FILE. The monitor of
+  an added contract also takes the shared model and the split of
+  `--split-norms`, like the other monitors; it used to be always the
+  per-instance form.
+- `cadl norms-check`: quantities with `--domain` that a group of
+  predicates reads only as operands of one sum compared with number
+  literals now count as one factor of the valuations: a valuation for
+  each class of the sum against the literals, and one for each value of
+  each quantity that is not a number. Before, the product of their
+  integers was built, and five weights with their own domains (the
+  IW3IP hands-on prototype, `TIER_DECISION`) were refused even at
+  `--max-states 1000000`. They now take about 20 s. The vectors are
+  those of the elimination.
+
+## [0.3.56] — 2026-12-11
+
+### Added
+
+- Named arguments in the message of a message event (F.3):
+  `HOLDER[i] -> API : ingest(dataset = d)` matches a message whose
+  `args` is an object with `dataset` equal to the value of `d`; the
+  message may have other arguments. Positional arguments still need a
+  list of the same length. A trace message may give `args` as an object.
+- The boundary compares the arguments of a message (G.4); before, it
+  ignored them. A literal is compared with the argument, a bare name
+  with the binding of the contract instance. A name the instance does
+  not bind, or a policy input without `message.args`, matches unknown
+  and is resolved fail-closed. Other arguments are not compared, as
+  before. agents-decide, agents-run, agent-rego and agent-cedar
+  (`context.args`) do this; the MCP gateway passes the `arguments` of
+  `tools/call` as named arguments. The gateway writes to its trace only
+  the arguments that some norm compares.
+- G-14 warns about an argument that the boundary does not compare, and
+  about a name in the arguments that no party binds.
+- Norms extension (Appendix F): `limit: n` on a permission or a
+  prohibition whose content is a message event or an institutional
+  event (N-20). Each matching message and each creation of the event
+  counts while the norm is active (not while it is suspended, and only
+  inside its deadline window). A permission is discharged at the n-th
+  occurrence; a prohibition is violated by the occurrence that makes the
+  count greater than n, so "at most n times" no longer needs a counts-as
+  rule and a quantity. An amendment keeps the count. `cadl norms-eval`,
+  the Python monitor and `cadl agents-run` implement it; at the boundary
+  (G.5) a prohibition with `limit: n` is in force once n allowed
+  messages have matched it, so the (n+1)-th is denied. N-12 and N-13 do
+  not warn about a prohibition with `limit:`. The IR has the key `limit`.
+  The norms monitors of the OPA and Solidity targets evaluate it too,
+  also with versions. `cadl norms-check` keeps the count from 0 to
+  n + 1 for each norm with `limit: n`, and its report says so when n is
+  above 8 (the count multiplies the number of states by up to n + 2).
+  The shared form of the Solidity monitor, the default, leaves out a
+  contract with `limit:` and says so; `--per-instance` generates its
+  monitor.
+- Norms extension (Appendix F): a permission may have `deadline:` (N-4).
+  It becomes `discharged` at the first observation after its deadline,
+  measured from its activation without the time spent suspended; at
+  exactly the deadline it is still active. An amendment whose new
+  deadline is already exceeded discharges it, and `transform:` counts the
+  elapsed time against it. `cadl norms-eval`, the Python monitor
+  (`next_deadline`, `next_check`) and `cadl agents-run` implement it. At
+  the boundary (G.5) the flag of such a permission is false at a message
+  later than the deadline, also before an observation discharges it, and
+  a delegation from it is no longer valid then. The norms monitors of the
+  OPA and Solidity targets evaluate it too, also with versions.
+  `cadl norms-check` models the lapse with the active time of the
+  permission, as for an obligation.
+- Expressions (Appendix A, A.10): the conditional expression
+  `if C then A else B`. It binds more loosely than every operator, so an
+  operand is written in parentheses (`40 * (if signed then 1 else 0)`);
+  `if`, `then` and `else` are reserved words (A.11). Its value is that of
+  the branch `C` selects, and it has none while `C` has none (F.5).
+  `cadl check` refuses a temporal operator inside it and branches that
+  are literals of different types (N-16). `cadl norms-eval`, the norms
+  monitors of the Python, OPA and Solidity targets (the shared form
+  and the per-instance one), the Python target,
+  the Solidity target's contract code, the predicate evaluator of the
+  unity-csharp target, and the SMT checks of `cadl verify` (`If`)
+  evaluate it. `cadl norms-check` translates it: the condition and both
+  branches are read like the other parts of a predicate. The contract
+  policy of the OPA target leaves such a predicate out as it does a
+  quantifier, with the reason.
+- `cadl assurance-gsn FILE`: an assurance case in GSN that the norms of a
+  model hold. One goal per norm, argued over the interests the norms serve
+  (purpose 0.1) or over the contracts; the evidence comes from
+  `cadl verify`, the JSON reports of `cadl norms-check`, the summary of the
+  behaviour simulator and a decision record. Counter nodes show what the
+  evidence shows against a goal, including the errors of
+  `cadl decisions-verify` (L-1 to L-11), which the decision GSN of
+  cadl-explorer does not show. Output: YAML (the `gsn.yaml` of
+  cadl-robot-town), JSON or DOT.
+- `cadl verify`: assume-guarantee composition. Each assumption of a
+  contract is checked against the guarantees of the other contracts in
+  force with it: discharged (with the contracts that discharge it),
+  contradicted (`FAIL`), or open on the environment (`INFO`). A cycle of
+  contracts that discharge each other's assumptions is a warning. Up to
+  now `verify` checked only that the assumptions and guarantees of
+  contracts that share a party are consistent.
+- The duration unit `d` (a day, 86400 s), wherever a duration is
+  accepted, and in the targets.
+- `cadl check` warnings:
+  - N-17: a norm with a deadline in a contract that a regime suspends.
+    Its deadline stops while the contract is out of force. Also a norm
+    with a deadline that a power suspends and no power resumes.
+  - N-18: an obligation that the end of the instance settles as
+    discharged before its deadline. The end can come from:
+    - a transition on the content of an obligation with a shorter
+      deadline;
+    - the violation of another norm whose `on_violation.transition` is a
+      terminal state (not the obligation's own reparations).
+  - N-19: a power whose content is created only by messages of actors
+    other than its holder.
+  - N-12 across contracts: a permission of one contract and a
+    prohibition of another with the same bearer and content, in
+    contracts that can be in force together.
+  - The rule numbers N-17 to N-19 still need text in Appendix F.
+- `cadl norms-check --norms ID,...` checks a part of the norms of a
+  contract, with the norms and counts-as rules on which they depend
+  (the norms that move the lifecycle on a violation, the reparations,
+  the powers whose effects name them, the rules whose events they
+  read). The report lists the norms kept and left out. A contract of
+  the IW3IP studies with 7 norms timed out in PRISM after 585 s; its
+  two parts take 4 s and 5 s. The messages about the limits of choices
+  and time suggest it. Not with `--version`.
+- `cadl codegen -t solidity` / `-t opa` with `--version FILE` write the
+  norms monitor of a contract that a later version adds.
+- `cadl check` warns about an obligation with a deadline whose trigger
+  is the event of a transition to a terminal state: the instance ends
+  at the observation that activates it, so it is never judged.
+- `cadl codegen -t agent-cedar` warns about each norm that the Cedar
+  policies do not cover (a trigger, an `until:`, a non-static content).
+- Purpose extension (Appendix M, M.9): a record of a violation has the
+  keys `serves` and `basis` of the norm, as `cadl sim-ir` gives them, in
+  `cadl norms-eval` (also in `norms[]` and in the text report), in the
+  Python monitor (`violations`, and the changes of a norm that
+  `observe()` returns) and in the Rego monitor (`violations`). They come
+  from the version that defines the norm, so an instance that switches
+  to a version whose norm rests on a re-enacted section reports the new
+  section. Without `purpose: 0.1` the records are as before. The event
+  `Violation` of the Solidity monitor is unchanged.
+
+### Changed
+
+- A permission or prohibition of an enforced contract whose message has
+  literal or name arguments now matches only messages with those
+  arguments. Before, G-14 warned that the arguments were not considered.
+- `norms-eval` and the norms monitors of the `python`, `opa` and
+  `solidity` targets evaluate named arguments. `norms-check` translates
+  them: a message with named arguments is in the model with each
+  non-empty choice of the names the message events give, each with one
+  of their values, and counts against the limit of 16 message events.
+  The shared form of the Solidity monitor, the default, leaves out a
+  contract with named arguments and says so; `--per-instance` generates
+  its monitor.
+
+### Fixed
+
+- `cadl norms-check`: a comparison of a sum (or other `+`, `-`, `*`,
+  `/`) of several quantities is now settled as U as soon as one of them
+  is added with a value that is not a number (F.5). Before, the
+  elimination of F.12 kept the patterns of the other quantities until all
+  of them were added, and refused a sum of three quantities next to a few
+  conditions at the default limit. The vectors found are the same.
+- Solidity target: the per-contract skeletons referred to undeclared
+  `actors_<x>.<attr>`, `state.<x>` and functions, and did not compile.
+  The values are now `stateUint["..."]` and `stateBool["..."]`, keyed
+  by the source text. The orchestrator is named `<SoS>Orchestrator`
+  when the SoS has the name of a contract (it declared the contract
+  twice). Every example now compiles with solc.
+- Solidity norms monitor: the size estimate assumed 1 optimizer run,
+  and solc's default of 200 runs gives up to 7 % larger code, so a
+  monitor accepted by `cadl codegen` could exceed EIP-3860. The
+  estimate now holds for solc 0.8.24 to 0.8.37 with 1 to 200 runs, and
+  the refusal says so and suggests splitting the contract or the
+  python target.
+- Python norms monitor: `next_check()` and `next_deadline()` raised on
+  an instance of a contract that the current regime does not have in
+  force; they return `None`.
+- `norms-check`: a PRISM run out of memory is reported as such, with
+  `CADL_PRISM_JAVAMAXMEM`.
+- Code generation rejected an apostrophe in the `role:` of an actor
+  ("Director's office"); it is now accepted there and written as a
+  JSON string.
+- The reason why the Rego and Solidity targets generate no norms monitor
+  for a version that may replace another read "takes effect at at
+  2026-07-01" for a date; the messages of `cadl metrics-eval` about a
+  schedule entry read "from at 2026-07-01" and "at at 2026-07-01". They
+  now write the date once, and `period 2` or `version 2` for the other
+  forms.
+
+## [0.3.55] — 2026-12-09
+
+### Changed
+
+- `cadl codegen -t solidity` generates the shared form of the norms
+  monitor by default (data contracts, an implementation and
+  `CadlNormsMonitorFactory`, one clone per contract instance), with or
+  without regimes and versions. `--per-instance` generates the form of
+  0.3.54 (one monitor per instance, created with a constructor that
+  writes the model to its storage); `--shared-model` is kept and changes
+  nothing. In the Python API `generate` and `norms_monitors` take
+  `shared=True` by default.
+
+- `cadl check`: a key of `effects:` other than `activate`, `suspend`,
+  `resume`, `discharge` and `for` is an error (N-5); it was ignored in
+  silence. Note that cadl 0.3.54 and earlier ignore `for:` in the same
+  way, and read a suspension with a period as one without.
+
+- Solidity norms monitor: `settle` and `onViolation` moved from the
+  monitor contract into the library `CadlNormsActs`. The runtime code of
+  the monitor with versions and regimes is now about 22.6 KB at most
+  (23.9 KB before), 2.0 KB below EIP-170 (0.7 KB before); the estimates
+  of the runtime code are 16 150 bytes for the monitor (17 250 before)
+  and 15 700 for `CadlNormsActs` (12 200 before).
+
+### Added
+
+- Norms extension (Appendix F): a period for the suspension by a power,
+  `effects: {suspend: [review], for: 72h}` (design:
+  `docs/design/suspend-period.md`). The suspended norm becomes active
+  again when the period ends, as of that time, and its deadline goes on
+  with the time it had left; a power can still resume or discharge it
+  earlier. The period runs on the clock of the contract (it stops while
+  the contract is not in force, F.5), and an amendment that carries the
+  instance over keeps it. Supported by `cadl check`, `cadl norms-eval`
+  (also with regimes and versions), `cadl agents-run` and the norms
+  monitors of the Python, OPA and Solidity targets, whose
+  `next_deadline` / `next_check` include the deadline after the period.
+  `cadl norms-check` translates it: each norm that a power suspends for a
+  period gets a counter of the steps left, the step divides the periods
+  as it divides the deadlines, and the default horizon makes room for
+  them; the model is compared with `cadl norms-eval` on random paths,
+  also through amendments.
+  The shared model of the Solidity target (`--shared-model`) refuses a
+  contract with a period, with the reason; the per-instance monitor has
+  it. Without `for:` nothing changes.
+
+- `cadl codegen -t solidity --shared-model`: the norms monitor of a
+  contract without versions is generated as a shared model
+  (design: `docs/design/solidity-shared-model.md`). The model (nodes,
+  terms, norms, rules, items, actors, lifecycle, temporal operators) is
+  encoded as ABI records in data contracts `<Monitor>Data<k>` of at most
+  24 000 B each, as many as needed; the monitor becomes an implementation
+  that reads them with EXTCODECOPY; `CadlNormsMonitorFactory.create(reporter)`
+  makes an EIP-1167 clone per contract instance, which keeps only the
+  state of its instance. The clone has the operations, events and
+  verdicts of the per-instance monitor (the tests run the same traces and
+  every norm group as a part against `cadl norms-eval`). The per-instance
+  form stays the default. `norms_monitors(..., shared=True)`, `generate(..., shared=True)`.
+- The shared form (`--shared-model`) compiles the contents and the terms
+  that the interpreter does not need: every node that only reads values
+  (literals, names, quantities, the request, NOT, AND, OR, comparisons,
+  IN) becomes a Solidity function with its keys hashed at compile time,
+  in libraries `CadlNormsCompiled<k>`, and every event or message term
+  becomes a matcher with its patterns and actor declarations resolved at
+  compile time, in libraries `CadlNormsTerms<k>`. Temporal operators,
+  General contents and actor references with an index variable stay
+  interpreted. On the IW3IP disclosure request the observations of one
+  request cost 4.9M gas instead of 7.1M.
+- The shared form writes fewer storage words per observation: a value of a
+  quantity is one word (its observation, kind and number as int128; a
+  string or a larger number apart), and the last value shares the word of
+  the quantity with the count; a name with a value needs no `known` word;
+  the states, verdicts and flags of the norms are 16 bits each, 16 to a
+  word, and their times two words of int96 read only once written; a norm
+  that ends clears only the operators of its kind of content, and none at
+  the end of the instance; the counters share one word. The state hash of
+  the commitments is unchanged. On the IW3IP disclosure request the
+  observations cost 2.8M gas instead of 4.9M, and a request (clone,
+  `begin` and observations) 3.3M instead of 5.6M. An instance has at most
+  2^32 observations.
+- The shared form (`--shared-model`) covers contracts with regimes (A.7.1):
+  the regimes are in the model (kind 16), `CadlNormsMonitorFactory.create(
+  reporter, orchestrator)` makes the clone, and the clone follows the
+  regime as the monitor per instance does (the clock stops while the
+  contract is not in force; only the orchestrator calls `setRegime`). To make room
+  below EIP-170, the shared form records an observation in
+  `CadlNormsItems` and copies the operators of a norm in `CadlNormsMulti`:
+  with the reading of a norm id below, the implementation is at most
+  19.3 KB without regimes (23.2 KB before) and 22.8 KB with them, plus 88 B
+  per 32 node ids of compiled roots (`shared_runtime`); a model above
+  EIP-170 by this estimate is refused.
+- The shared form keeps an observation in one word (its time on the
+  clock of the contract, the time of the trace and the lifecycle state
+  before it, as an index into the states of the model) instead of a new
+  word in each of two arrays (three with regimes); a norm that the end of
+  the instance closes while it is active does not write `before`, which
+  follows from the time of the last observation; and the implementation
+  reads the id of a norm without the decoder of the whole record. The
+  state hash is unchanged: the tests compare the chain of commitments of
+  the shared form with that of the per-instance form on the same calls,
+  with and without regimes. The IW3IP disclosure request costs 3.0M gas
+  (observations 2.42M), 3.3M before.
+- The shared form (`--shared-model`) covers the versions of a run (K.11;
+  `cadl codegen -t solidity --shared-model --version OTHER ...`): the
+  definitions of every version are in the model, with the versions
+  (names, transitional rules, bounds, in_states; kind 17) and, per
+  definition of a norm, the slot of its temporal content, its
+  on_amendment and the numbers of its id, transform target and reparation
+  (kind 18). An instance keeps its own norms, each following the first
+  definition of its version plus its index, or one written apart after
+  an amendment, and its own items with their definitions; the amendments
+  (F.6) are those of the per-instance monitor, in `CadlNormsVersions`.
+  `create(reporter, orchestrator)` makes the clone and only the
+  orchestrator calls `setVersion`. The tests run the random runs of
+  versions of the per-instance form against the reference and compare the
+  chains of commitments of the two forms. The implementation is at most
+  20.7 KB (plus the compiled roots). On the two versions of
+  `examples/amendment_norms_v1.cadl` an instance with five observations,
+  one of them an amendment, costs 2.7M gas (the clone 0.22M) instead of
+  11.3M (the deployment 8.1M). Versions with regimes too (K.11, "Versions
+  and regimes"): the regimes of every version are in the model (kind 16)
+  and the regime, the clock out of force and the settlement out of force
+  are in `CadlNormsVersions`; the implementation is at most 22.8 KB. The
+  same instance with a regime that suspends the contract costs 2.9M gas
+  instead of 13.0M.
+- Solidity norms monitor: `cadl codegen -t solidity` estimates the gas of
+  the creation of each monitor and refuses one above the gas limit of one
+  transaction of EIP-7825 (2^24, from the Osaka fork), as it refuses one
+  above EIP-170 and EIP-3860 (`--creation-gas-limit GAS` sets another
+  limit, 0 none, for a network without EIP-7825). The estimate holds for
+  solc 0.8.24 to 0.8.37 with 1 to 200 optimizer runs: it is fitted to the
+  creation of 256 monitors (plain, regimes, versions, both) and is 1 to
+  9 % above the gas measured. For each monitor it prints the estimates of
+  the runtime code, the creation code and the creation gas against the
+  three limits, with the headroom of each. The richest test contract,
+  about 19.6M gas to create, is now split into parts by default.
+  `generate_norms_monitor_sol` checks the gas only when given
+  `creation_gas_limit`; `norms_monitors` checks 2^24 by default.
+- `cadl codegen -t solidity --split-norms auto|groups|off`: a contract
+  whose norms monitor is above a limit of the EVM is no longer left
+  without a monitor; it gets one monitor per part of its norms,
+  `<Contract>Part<k>NormsMonitor.sol` (auto, the default). The norms are
+  grouped so that no norm refers to a norm of another part (the norms
+  that a power's `effects:` name, a reparation, the target of an
+  amendment's `transform`, powers over the same act, norms reading the
+  same institutional event of a counts-as rule; over every version with
+  `--version`), and the groups are put in as few parts as fit. Each part
+  takes the counts-as rules its norms read, every `assume:` item and the
+  lifecycle; the `guarantee:` items go to the first part. `groups` gives
+  every group its own monitor; `off` keeps the refusal. Given the same
+  observations, each part decides its norms as the monitor of the whole
+  contract (`cadl.codegen.norms_split`; `norms_monitors(..., split=)`).
+- Solidity norms monitor: every call of the reporter and the
+  orchestrator appends to a chain of commitments, `commitment()` and
+  `commitments()`, with the event `Commitment(seq, input, state,
+  commitment)`: c_k = keccak256(abi.encode(c_(k-1), keccak256(calldata),
+  state)), where `state` hashes the counters, the last time, the
+  lifecycle state, the failed assumption and the record of every norm
+  and item. A replay of the same calls gives the same chain, so the first
+  call whose state differs from a claimed one can be found.
+
+### Fixed
+
+- `cadl norms-check`: the generated PRISM model was not the same from one
+  run to the next. The arguments of AND and OR were sorted by `id()`, so
+  the case splits followed memory addresses; the same pair of versions
+  gave between 3.0 MB and 11.2 MB of PRISM text. They are now sorted by
+  the order in which the nodes were created, and the model is the same on
+  every run. The size of a node is also kept between calls instead of
+  recomputed for every split, which makes building the model about a
+  third faster.
+
 ## [0.3.54] — 2026-12-04
 
 ### Fixed

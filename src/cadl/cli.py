@@ -54,6 +54,32 @@ def main(argv: list[str] | None = None) -> int:
                                   "monitors of the opa and solidity targets and the code of "
                                   "unity-csharp then follow the version in force that the caller "
                                   "names; may be repeated")
+    codegen_cmd.add_argument("--split-norms", dest="split_norms", choices=["auto", "groups", "off"],
+                             default="auto",
+                             help="solidity: a contract whose norms monitor is estimated above a "
+                                  "limit of the EVM (EIP-170, EIP-3860, EIP-7825) gets one monitor "
+                                  "per part of its norms, the reference-closed groups put together "
+                                  "in as few parts as fit (auto, the default); groups: one monitor "
+                                  "per group always; off: no monitor for such a contract")
+    codegen_cmd.add_argument("--creation-gas-limit", dest="creation_gas_limit", type=int,
+                             default=2 ** 24, metavar="GAS",
+                             help="solidity: the gas that the creation of a norms monitor may "
+                                  "take, by its estimate (default 16777216, the limit of one "
+                                  "transaction of EIP-7825 from the Osaka fork; 0: no limit, for "
+                                  "a network without it)")
+    codegen_cmd.add_argument("--per-instance", dest="shared_model", action="store_false",
+                             help="solidity: each contract instance is one norms monitor that "
+                                  "writes the model of its contract into its own storage (the "
+                                  "form before cadl 0.3.55; simpler to deploy for a contract with "
+                                  "few instances). By default the model is written once, in data "
+                                  "contracts, and each instance is a clone made by "
+                                  "CadlNormsMonitorFactory.create(reporter) (create(reporter, "
+                                  "orchestrator) with regimes or versions), which keeps only its "
+                                  "state")
+    codegen_cmd.add_argument("--shared-model", dest="shared_model", action="store_true",
+                             help="solidity: the shared model, the default (kept for scripts "
+                                  "that name it)")
+    codegen_cmd.set_defaults(shared_model=True)
 
     # agents-decide command
     decide_cmd = subparsers.add_parser(
@@ -62,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
              "(agent governance extension, agents 0.1)",
         description="Reference decision function of the agent governance "
                     "extension (Appendix G, G.5) for one message. The policy input "
-                    "(G.10) has 'message' (from, to, name) and optionally 'now' and "
+                    "(G.10) has 'message' (from, to, name, optional args) and optionally 'now' and "
                     "'instances' (bindings, in_force, derived). Stateless: holds, "
                     "grants and revocations belong to a host runtime. Exit status: "
                     "0 allow, 1 deny, 3 escalate, 2 usage error.")
@@ -158,6 +184,45 @@ def main(argv: list[str] | None = None) -> int:
                                   "addition to the files that the version entries attach")
     dverify_cmd.add_argument("--format", choices=["text", "json"], default="text",
                              help="Output format (default: text)")
+
+    # assurance-gsn command
+    agsn_cmd = subparsers.add_parser(
+        "assurance-gsn",
+        help="Write an assurance case in GSN that the norms of a model hold, from the "
+             "results of verify, norms-check, the behaviour simulator and a decision record",
+        description="Write an assurance case in GSN: the top goal is that the norms of the "
+                    "model hold, argued over the interests they serve (purpose 0.1) or over "
+                    "the contracts, with one goal per norm. The evidence is what the tools "
+                    "found: cadl verify (run here unless --no-verify), the JSON reports of "
+                    "cadl norms-check, the summary.json of the simulator of "
+                    "`cadl sim-gen -t behaviour`, and a decision record checked with "
+                    "cadl decisions-verify. What the evidence shows against a goal is a "
+                    "counter node; a norm without evidence is an undeveloped goal. Exit "
+                    "status: 0 no counter evidence, 1 counter evidence, 2 usage error.")
+    agsn_cmd.add_argument("file", type=Path, help="CADL file that declares norms: 0.1")
+    agsn_cmd.add_argument("--norms-check", dest="norms_check", action="append", default=[],
+                          type=Path, metavar="REPORT.json",
+                          help="Output of `cadl norms-check --format json` (repeatable)")
+    agsn_cmd.add_argument("--simulation", action="append", default=[], type=Path,
+                          metavar="SUMMARY.json",
+                          help="summary.json of the behaviour simulator (repeatable)")
+    agsn_cmd.add_argument("--decisions", type=Path, default=None, metavar="DECISIONS.jsonl",
+                          help="Decision record; its errors (L-1 to L-11) become counter "
+                               "nodes")
+    agsn_cmd.add_argument("--decisions-key", type=Path, default=None, metavar="FILE",
+                          help="Key file of a keyed decision record")
+    agsn_cmd.add_argument("--version", dest="versions", action="append", default=[],
+                          type=Path, metavar="FILE.cadl",
+                          help="A CADL file of a version of the model, for the decision "
+                               "record (repeatable)")
+    agsn_cmd.add_argument("--no-verify", dest="verify", action="store_false",
+                          help="Do not run cadl verify")
+    agsn_cmd.add_argument("--format", choices=["yaml", "json", "dot"], default="yaml",
+                          help="Output format (default: yaml, the gsn.yaml of "
+                               "cadl-robot-town)")
+    agsn_cmd.add_argument("-o", "--output", type=Path, default=None, metavar="FILE",
+                          help="Write the case to FILE and a summary to standard output "
+                               "(default: the case to standard output)")
 
     # mcp-gateway command
     gw_cmd = subparsers.add_parser(
@@ -589,6 +654,13 @@ def main(argv: list[str] | None = None) -> int:
                           help="Patterns that the elimination of quantities compared with each "
                                "other may keep at one step (F.12; default: 50000, at most "
                                "1000000); a larger group is refused with the limit it hit")
+    nchk_cmd.add_argument("--norms", action="append", default=[], metavar="ID,...",
+                          help="Check only these norms of the contract, with the norms and "
+                               "counts-as rules they depend on (reparations, powers over them, "
+                               "lifecycle moves, the institutional events they read); the "
+                               "answers about them are those of the whole contract, and "
+                               "conflicts with the norms left out are not checked. Not with "
+                               "--version; may be repeated")
     nchk_cmd.add_argument("--timeout", type=float, default=600, metavar="SECONDS",
                           help="Time for all runs of the model checker together; exit status 2 "
                                "when it is exceeded (default: 600)")
@@ -776,6 +848,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_audit_verify(args)
     elif args.command == "decisions-verify":
         return _cmd_decisions_verify(args)
+    elif args.command == "assurance-gsn":
+        return _cmd_assurance_gsn(args)
     elif args.command == "mcp-gateway":
         from .mcp_gateway import cli_gateway
         return cli_gateway(args)
@@ -1040,7 +1114,10 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
             return 1
         versions.append(vs)
     try:
-        monitors = {m["contract"]: m for m in norms_monitors(sos, target, versions)}
+        gas_limit = args.creation_gas_limit or None
+        listed = norms_monitors(sos, target, versions, args.split_norms, gas_limit,
+                                args.shared_model)
+        monitors = {m["contract"]: m for m in listed}
     except Exception as e:
         print(f"Code generation error: {e}", file=sys.stderr)
         return 1
@@ -1059,8 +1136,13 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
                   f"operator (norms 0.1) and is not generated (no norms monitor of the "
                   f"{target} target monitors it; the python target does): {text}",
                   file=sys.stderr)
-    for m in monitors.values():
-        if m["text"] is None:
+    for m in listed:
+        if m["text"] is None and "part" in m:
+            print(f"  [WARNING]: contract '{m['contract']}': no norms monitor is generated "
+                  f"for part {m['part']} of its norms ({', '.join(m['norms'])}): "
+                  f"{'; '.join(m['reasons'])}; the python target monitors them "
+                  f"(norms_monitor.py)", file=sys.stderr)
+        elif m["text"] is None:
             print(f"  [WARNING]: contract '{m['contract']}': no norms monitor is generated "
                   f"for the {target} target, so its norms, counts-as rules and items are "
                   f"not monitored ({'; '.join(m['reasons'])}); the python target "
@@ -1068,8 +1150,22 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
         for key, pos, text, reason in m["left_out"]:
             print(f"  [WARNING]: {key} item {pos} of contract '{m['contract']}' is not "
                   f"monitored by {m['file']} ({reason}): {text}", file=sys.stderr)
+    if target == "agent-cedar":
+        from .codegen.agent_policy.cedar_gen import uncovered_norms
+        try:
+            uncovered = uncovered_norms(sos)
+        except Exception:
+            uncovered = []          # generate() reports the error
+        for text in uncovered:
+            print(f"  [WARNING]: {text}", file=sys.stderr)
+        if uncovered:
+            print(f"  [WARNING]: {len(uncovered)} norm(s) are not covered by the Cedar "
+                  f"policies; decide the messages they match with -t agent-rego or cadl "
+                  f"agents-decide, which read the in-force flags from the runtime",
+                  file=sys.stderr)
     try:
-        generate(sos, output_dir, target=target, versions=versions)
+        generate(sos, output_dir, target=target, versions=versions, split=args.split_norms,
+                 creation_gas_limit=gas_limit, shared=args.shared_model)
     except Exception as e:
         print(f"Code generation error: {e}", file=sys.stderr)
         return 1
@@ -1086,11 +1182,26 @@ def _cmd_codegen(args: argparse.Namespace) -> int:
             print(f"  Norms monitor: norms_monitor.py "
                   f"({sum(len(c.norms) for c in sos.contracts)} norm(s), "
                   f"{sum(len(c.counts_as) for c in sos.contracts)} counts-as rule(s))")
-    for m in monitors.values():
-        if m["text"] is not None:
-            c = next(c for c in sos.contracts if c.id == m["contract"])
+    for m in listed:
+        if m["text"] is None:
+            continue
+        # a contract that a later version adds (K.11) is in that version only
+        c = next(c for v in [sos, *versions] for c in v.contracts if c.id == m["contract"])
+        if "part" in m:
+            print(f"  Norms monitor: {m['file']} (contract {m['contract']}, part {m['part']} of "
+                  f"{m['parts']}: {', '.join(m['norms'])})")
+        else:
             print(f"  Norms monitor: {m['file']} ({len(c.norms)} norm(s), "
                   f"{len(c.counts_as)} counts-as rule(s))")
+        if target == "solidity" and m.get("shared"):
+            from .codegen.solidity.norms_monitor_shared import shared_report
+            print(f"    {shared_report(m['text'])}")
+        elif target == "solidity":
+            from .codegen.solidity.norms_monitor_sol import size_report
+            print(f"    {size_report(m['text'])}")
+    if any("part" in m for m in listed):
+        print("  A contract split into parts: give every part the same observations "
+              "(the lifecycle state included); each part decides its own norms")
     return 0
 
 
@@ -1603,7 +1714,7 @@ def _norms_check_run(args: argparse.Namespace) -> int:
                             domains=args.domain,
                             instances=args.instance or args.instances,
                             versions=args.versions, starts=args.starts,
-                            max_states=args.max_states)
+                            max_states=args.max_states, norms=args.norms)
     except NormsEvalError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 2
@@ -1706,6 +1817,68 @@ def _cmd_audit_verify(args: argparse.Namespace) -> int:
     else:
         print(format_verify_text(result))
     return 0 if result["valid"] else 1
+
+
+def _cmd_assurance_gsn(args: argparse.Namespace) -> int:
+    """`cadl assurance-gsn`: exit status 0 when the case has no counter
+    evidence, 1 when it has, 2 on a usage error."""
+    import json
+
+    from .assurance import (AssuranceError, build, format_summary, read_norms_check,
+                            read_simulations, to_dot, to_yaml)
+    from .parser import parse_file
+    from .type_checker import type_check
+
+    path = args.file
+    if not path.exists():
+        print(f"Error: File not found: {path}", file=sys.stderr)
+        return 2
+    try:
+        sos = parse_file(path)
+    except Exception as e:  # noqa: BLE001
+        print(f"Parse error: {e}", file=sys.stderr)
+        return 2
+    check = type_check(sos)
+    if not check.ok:
+        print(f"Error: {path} has {len(check.errors)} type-check error(s):", file=sys.stderr)
+        for error in check.errors:
+            print(f"  {error}", file=sys.stderr)
+        return 2
+    for p in [*args.norms_check, *args.simulation, *args.versions,
+              *([args.decisions] if args.decisions else [])]:
+        if not p.exists():
+            print(f"Error: File not found: {p}", file=sys.stderr)
+            return 2
+    try:
+        nc = read_norms_check(args.norms_check) if args.norms_check else None
+        sim = read_simulations(args.simulation) if args.simulation else None
+        results = None
+        if args.verify:
+            from .verifier import verify
+            results = verify(sos)
+        dec = None
+        if args.decisions:
+            from .audit_log import AuditKeyError, read_key
+            from .decisions import verify as dverify
+            try:
+                key = read_key(args.decisions_key) if args.decisions_key else None
+                dec = dverify(args.decisions, key=key, versions=args.versions)
+            except AuditKeyError as e:
+                print(f"Error: {e}", file=sys.stderr)
+                return 2
+        case = build(sos, path, results, nc, sim, dec,
+                     str(args.decisions) if args.decisions else None)
+    except AssuranceError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
+    text = {"yaml": to_yaml, "dot": to_dot,
+            "json": lambda c: json.dumps(c, indent=1, ensure_ascii=False) + "\n"}[args.format](case)
+    if args.output:
+        args.output.write_text(text)
+        print(format_summary(case))
+    else:
+        sys.stdout.write(text)
+    return 1 if case["summary"]["counters"] else 0
 
 
 def _cmd_decisions_verify(args: argparse.Namespace) -> int:

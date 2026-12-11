@@ -29,6 +29,7 @@ children by their position in the list:
                                         the quantity ``A.member`` / ``A[index].member``
 ``{"op": "req", "path": [...]}``        a field of ``request``
 ``{"op": "not", "x": id}``
+``{"op": "ite", "c": id, "t": id, "e": id}``  ``if c then t else e``
 ``{"op": "and"|"or", "l": id, "r": id}``
 ``{"op": "bin", "o": op, "l": id, "r": id}``
                                         == != < <= > >= + - * /
@@ -62,6 +63,7 @@ from ..ast_nodes import (
     SoSDefinition,
     StringLiteral,
     UnaryOp,
+    Conditional,
 )
 from ..norms import TEMPORAL_OPERATORS
 
@@ -78,6 +80,12 @@ class NormsTargetUnsupported(ValueError):
     def __init__(self, reasons: list[str]) -> None:
         self.reasons = list(dict.fromkeys(reasons))
         super().__init__("; ".join(self.reasons))
+
+
+class MonitorTooLarge(NormsTargetUnsupported):
+    """The monitor of a contract is estimated above a limit of the EVM
+    (EIP-170, EIP-3860, EIP-7825); a monitor of a part of its norms may fit
+    (cadl 0.3.55, `codegen.norms_split`)."""
 
 
 def regime_data(sos: SoSDefinition, contract: ContractDef) -> dict | None:
@@ -145,7 +153,8 @@ def _previous(sos: SoSDefinition) -> str:
     if a.previous is not None:
         return f"version {a.previous}"
     (form, v), = a.effective.items()
-    return (f"the version before it (it gives no previous: and takes effect at {form} {v}, "
+    when = f"period {v}" if form == "period" else f"{v}"
+    return (f"the version before it (it gives no previous: and takes effect at {when}, "
             f"so it may be a later version of a run, K.11; if it is the first version, "
             f"declare effective: {{ period: 1 }} or leave effective: out)")
 
@@ -216,6 +225,10 @@ class _Exprs:
             if expr.op != "NOT":
                 raise NormsTargetUnsupported([f"{where}: the operator {expr.op}"])
             return self.add({"op": "not", "x": self.convert(expr.operand, where)})
+        if isinstance(expr, Conditional):
+            return self.add({"op": "ite", "c": self.convert(expr.cond, where),
+                             "t": self.convert(expr.then, where),
+                             "e": self.convert(expr.else_, where)})
         if isinstance(expr, BinaryOp):
             if expr.op in ("AND", "OR"):
                 return self.add({"op": expr.op.lower(), "l": self.convert(expr.left, where),
@@ -338,6 +351,8 @@ def children(node: dict) -> list[int]:
         return [node["l"], *node["items"]]
     if op == "until":
         return [node["p"], node["q"]]
+    if op == "ite":
+        return [node["c"], node["t"], node["e"]]
     return []
 
 
@@ -370,8 +385,16 @@ def _term(term: Any, where: str, exprs: _Exprs) -> dict | None:
         out["sender"] = _pattern(term.sender, ranges, where, exprs)
         out["receiver"] = _pattern(term.receiver, ranges, where, exprs)
         out["name"] = term.msg_name
-        out["args"] = (None if term.msg_args is None
-                       else [exprs.convert(a, where) for a in term.msg_args])
+        kwargs = getattr(term, "msg_kwargs", None)
+        if kwargs:
+            # named arguments (F.3): the values in `args`, their names in
+            # `arg_names`; the message has them in an object
+            out["args"] = [exprs.convert(a, where) for a in kwargs.values()]
+            out["arg_names"] = list(kwargs)
+        else:
+            out["args"] = (None if term.msg_args is None
+                           else [exprs.convert(a, where) for a in term.msg_args])
+            out["arg_names"] = None
     elif term.kind == "predicate":
         out["expr"] = exprs.convert(term.expr, where)
     return out
@@ -400,6 +423,7 @@ def build_ir(sos: SoSDefinition, contract: ContractDef) -> dict:
         entry: dict = {
             "id": d.id, "kind": d.kind,
             "deadline": x.deadline,
+            "limit": d.limit,
             "target": d.id in eng.targets,
         }
         try:
@@ -430,6 +454,10 @@ def build_ir(sos: SoSDefinition, contract: ContractDef) -> dict:
         eff = d.effects
         entry["effects"] = {k: ([by_id[name] for name in getattr(eff, k) if name in by_id]
                                 if eff else []) for k in EFFECT_KINDS}
+        # the period of the suspensions this power makes, in seconds (exact),
+        # or None (docs/design/suspend-period.md)
+        period = getattr(eff, "suspend_for_ms", None) if eff else None
+        entry["suspend_for"] = None if period is None else Fraction(period, 1000)
         norms.append(entry)
     if len(set(ids)) != len(ids):
         reasons.append("two norms have the same id")

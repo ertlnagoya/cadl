@@ -223,7 +223,7 @@ w_has(a, id) if {
 w_elapsed(rec, tt) := elapsed(rec, tt)
 
 w_late(rec, nd, tt) if {
-	nd.kind in {"obligation", "prohibition"}
+	nd.kind in {"obligation", "prohibition", "permission"}
 	nd.deadline != null
 	count(rec.cands) == 0
 	not qle(elapsed(rec, tt), nd.deadline)
@@ -251,6 +251,11 @@ w_carried(rec, a, b) := w_set(rec, {"cands": []}) if {
 
 w_carry_late(rec, nd, tt, k, fa) := [true, setst(rec, "violated", tt, k, fa), true] if {
 	nd.kind == "obligation"
+	rec.state in {"active", "suspended"}
+	w_late(rec, nd, tt)
+} else := [true, setst(rec, "discharged", tt, k, fa), false] if {
+	# a permission whose new deadline has passed has lapsed
+	nd.kind == "permission"
 	rec.state in {"active", "suspended"}
 	w_late(rec, nd, tt)
 } else := [true, setst(rec, "fulfilled", tt, k, fa), false] if {
@@ -303,7 +308,7 @@ w_transform_rec(rec, nd, tf, tt, k, fa) := w_set(setst(rec, "active", tt, k, fa)
 } else := rec
 
 w_tf_before(nd, e) := e if {
-	nd.kind in {"obligation", "prohibition"}
+	nd.kind in {"obligation", "prohibition", "permission"}
 } else := qz
 
 w_added_rec(rec, nd, table, ids, tt, k, fa) := setst(rec, "active", tt, k, fa) if {
@@ -494,6 +499,10 @@ w_ghost(rec, g) := {"ghost": j} if {
 w_k_now := w_k if {
 	w_k > W.current
 } else := W.current
+
+# the suspensions whose period (effects.for) ran out by tt end before the
+# amendments of the observation (docs/design/suspend-period.md)
+w_resumed(st, tt, k) := w_set(st, {"core": w_set(st.core, {"norms": resumed(st.core.norms, tt, k, st.core.failed_at)})})
 
 # one amendment of the chain, when the path has it
 w_amend_at(st, path, i, tt, k) := st if {

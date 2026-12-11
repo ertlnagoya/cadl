@@ -107,6 +107,7 @@ class NormSpecIR:
     until: str | None = None
     content: str = ""
     deadline_ms: int | None = None
+    limit: int | None = None
     on_violation_severity: str | None = None
     on_violation_sanction: str | None = None
     on_violation_reparation: str | None = None

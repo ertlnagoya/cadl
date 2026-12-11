@@ -62,6 +62,7 @@ from .ast_nodes import (
     BinaryOp,
     BoolLiteral,
     Comprehension,
+    Conditional,
     ContractDef,
     DurationLiteral,
     FloatLiteral,
@@ -103,7 +104,7 @@ def _parse_actor(text: str) -> ActorRef:
 # Numbers are exact (F.5): a number of a trace is the decimal value it is
 # written as, a time is compared without tolerance, and arithmetic is on
 # rational numbers (`Fraction`). Results are written as floats.
-_UNIT_SECONDS = {"ms": Fraction(1, 1000), "s": 1, "min": 60, "h": 3600}
+_UNIT_SECONDS = {"ms": Fraction(1, 1000), "s": 1, "min": 60, "h": 3600, "d": 86400}
 _NUMBER = (int, float, Fraction)
 _MESSAGE_EVENT_RE = re.compile(r"^(.+?)\s*->\s*(.+?)\s*:\s*(.+)$")
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
@@ -123,7 +124,7 @@ _END_LAST = "last observation of the trace"
 # What is often written for a duration, a string or an operator of A.10
 # and is not: `2.5s`, `'k'`, `and`.
 _FRACTIONAL_DURATION_RE = re.compile(
-    r"(?<![\w.])(\d*\.\d+|\d+\.)\s*(ms|s|min|h)(?![A-Za-z0-9_])")
+    r"(?<![\w.])(\d*\.\d+|\d+\.)\s*(ms|s|min|h|d)(?![A-Za-z0-9_])")
 _LOWER_KEYWORD_RE = re.compile(r"(?<![\w.])(and|or|not)(?![\w(])")
 
 
@@ -139,12 +140,12 @@ def duration_hint(text: str) -> str:
     if m is None:
         return ""
     value = Fraction(Decimal(m.group(1))) * _UNIT_SECONDS[m.group(2)]
-    for unit in ("h", "min", "s", "ms"):
+    for unit in ("d", "h", "min", "s", "ms"):
         n = value / _UNIT_SECONDS[unit]
         if n.denominator == 1:
-            return (f"a duration is an integer followed by ms, s, min or h (A.1), "
+            return (f"a duration is an integer followed by ms, s, min, h or d (A.1), "
                     f"so write {m.group(0).replace(' ', '')} as {n.numerator}{unit}")
-    return (f"a duration is an integer followed by ms, s, min or h (A.1), and "
+    return (f"a duration is an integer followed by ms, s, min, h or d (A.1), and "
             f"{m.group(0).replace(' ', '')} is not a whole number of milliseconds")
 
 
@@ -441,6 +442,8 @@ def _uses_variable(index: Any, bound: dict) -> bool:
         return _uses_variable(index.left, bound) or _uses_variable(index.right, bound)
     if isinstance(index, UnaryOp):
         return _uses_variable(index.operand, bound)
+    if isinstance(index, Conditional):
+        return any(_uses_variable(x, bound) for x in (index.cond, index.then, index.else_))
     return False
 
 
@@ -497,6 +500,17 @@ _MONOTONE_AGGREGATES = ("count", "min", "max")
 _FLIPPED = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!="}
 
 
+def _literal_kind(node: Any) -> str | None:
+    """"number", "truth value" or "text" for a literal, else None."""
+    if isinstance(node, BoolLiteral):
+        return "truth value"
+    if isinstance(node, (IntLiteral, FloatLiteral, DurationLiteral)):
+        return "number"
+    if isinstance(node, StringLiteral):
+        return "text"
+    return None
+
+
 def _has_binder(node: Any) -> bool:
     """Whether `node` contains a quantifier or a comprehension."""
     if isinstance(node, (QuantifiedExpr, Comprehension)):
@@ -508,6 +522,8 @@ def _has_binder(node: Any) -> bool:
         return _has_binder(node.obj)
     if isinstance(node, UnaryOp):
         return _has_binder(node.operand)
+    if isinstance(node, Conditional):
+        return any(_has_binder(x) for x in (node.cond, node.then, node.else_))
     if isinstance(node, BinaryOp):
         return _has_binder(node.left) or _has_binder(node.right)
     if isinstance(node, FunctionCall):
@@ -599,6 +615,9 @@ def _wildcards(node: Any, out: list, nested_aggregates: bool) -> None:
         _wildcards(node.obj, out, nested_aggregates)
     elif isinstance(node, UnaryOp):
         _wildcards(node.operand, out, nested_aggregates)
+    elif isinstance(node, Conditional):
+        for x in (node.cond, node.then, node.else_):
+            _wildcards(x, out, nested_aggregates)
     elif isinstance(node, BinaryOp):
         _wildcards(node.left, out, nested_aggregates)
         _wildcards(node.right, out, nested_aggregates)
@@ -633,6 +652,8 @@ def _substitute(node: Any, names: dict, nested_aggregates: bool) -> Any:
         return replace(node, operand=sub(node.operand))
     if isinstance(node, BinaryOp):
         return replace(node, left=sub(node.left), right=sub(node.right))
+    if isinstance(node, Conditional):
+        return replace(node, cond=sub(node.cond), then=sub(node.then), else_=sub(node.else_))
     if isinstance(node, QuantifiedExpr):
         return replace(node, predicate=sub(node.predicate))
     if isinstance(node, Comprehension):
@@ -658,6 +679,8 @@ def _compared_with_itself(node: Any, key: tuple) -> bool:
         return _compared_with_itself(node.left, key) or _compared_with_itself(node.right, key)
     if isinstance(node, UnaryOp):
         return _compared_with_itself(node.operand, key)
+    if isinstance(node, Conditional):
+        return any(_compared_with_itself(x, key) for x in (node.cond, node.then, node.else_))
     if isinstance(node, QuantifiedExpr):
         return _compared_with_itself(node.predicate, key)
     if isinstance(node, FunctionCall) and node.name not in AGGREGATES:
@@ -697,6 +720,9 @@ class _Desugar:
         if isinstance(node, BinaryOp):
             return replace(node, left=self.aggregates(node.left),
                            right=self.aggregates(node.right))
+        if isinstance(node, Conditional):
+            return replace(node, cond=self.aggregates(node.cond),
+                           then=self.aggregates(node.then), else_=self.aggregates(node.else_))
         if isinstance(node, QuantifiedExpr):
             return replace(node, predicate=self.aggregates(node.predicate))
         if isinstance(node, Comprehension):
@@ -783,6 +809,14 @@ class _Desugar:
         if isinstance(node, QuantifiedExpr):
             body, keys = self.walk(node.predicate, True, negated)
             return replace(node, predicate=body), keys
+        if isinstance(node, Conditional):
+            # the condition is a predicate of its own; the branches are
+            # predicates when the conditional is, values otherwise (their
+            # references are then bound at the enclosing comparison)
+            cond, kc = self.walk(node.cond, True, negated)
+            then, kt = self.walk(node.then, pred, negated)
+            else_, ke = self.walk(node.else_, pred, negated)
+            return replace(node, cond=cond, then=then, else_=else_), kc | kt | ke
         if isinstance(node, FunctionCall) and node.name in TEMPORAL_OPERATORS:
             args, keys = [], set()
             outer, self.temporal = self.temporal, node.name
@@ -842,6 +876,8 @@ def _has_wildcard(node: Any) -> bool:
         return _has_wildcard(node.obj)
     if isinstance(node, UnaryOp):
         return _has_wildcard(node.operand)
+    if isinstance(node, Conditional):
+        return any(_has_wildcard(x) for x in (node.cond, node.then, node.else_))
     if isinstance(node, BinaryOp):
         return _has_wildcard(node.left) or _has_wildcard(node.right)
     if isinstance(node, QuantifiedExpr):
@@ -937,8 +973,9 @@ class _TraceReader:
                 raise TraceError(f"{where}: 'name' of a message must be a message name "
                                  f"(an identifier), got {m['name']!r}")
             args = m.get("args", [])
-            if not isinstance(args, list):
-                raise TraceError(f"{where}: 'args' of a message must be a list")
+            if not isinstance(args, (list, dict)):
+                raise TraceError(f"{where}: 'args' of a message must be a list (positional "
+                                 f"arguments) or an object (named arguments)")
             msgs.append({"from": _canon_actor(m["from"]), "to": _canon_actor(m["to"]),
                          "name": m["name"].strip(), "args": _exact(args)})
         if "state" in rec and not isinstance(rec["state"], str):
@@ -1099,6 +1136,18 @@ class _Evaluator:
             return _Evaluator.unsupported(obj, False, bound, actors)
         if isinstance(expr, UnaryOp):
             return _Evaluator.unsupported(expr.operand, temporal, bound, actors)
+        if isinstance(expr, Conditional):
+            kinds = {_literal_kind(x) for x in (expr.then, expr.else_)} - {None}
+            if len(kinds) > 1:
+                return (f"the branches of a conditional are a {' and a '.join(sorted(kinds))}; "
+                        f"they must have the same type (A.10)")
+            # no temporal operator inside: its value would be decided later
+            # than the observation (F.4)
+            for x in (expr.cond, expr.then, expr.else_):
+                r = _Evaluator.unsupported(x, False, bound, actors)
+                if r:
+                    return r
+            return None
         if isinstance(expr, BinaryOp):
             if expr.op in ("+", "-", "*", "/") and any(
                     isinstance(x, (StringLiteral, BoolLiteral)) for x in (expr.left, expr.right)):
@@ -1114,6 +1163,9 @@ class _Evaluator:
                     or _Evaluator.unsupported(expr.predicate, temporal,
                                               {**bound, expr.variable: expr.domain.name},
                                               actors))
+        if isinstance(expr, FunctionCall) and expr.kwargs:
+            return (f"named arguments ({', '.join(expr.kwargs)} = ...) are written only in "
+                    f"the message of a message event (F.3)")
         if isinstance(expr, FunctionCall):
             if expr.name == "__in__":
                 for a in expr.args:
@@ -1267,6 +1319,11 @@ class _Evaluator:
         if isinstance(expr, UnaryOp):
             v = self.truth(self.value(expr.operand, k, n), expr.operand)
             return v if isinstance(v, _Marker) else (not v)
+        if isinstance(expr, Conditional):
+            c = self.truth(self.value(expr.cond, k, n), expr.cond)
+            if isinstance(c, _Marker):
+                return c
+            return self.value(expr.then if c else expr.else_, k, n)
         if isinstance(expr, BinaryOp):
             return self._binary(expr, k, n)
         if isinstance(expr, QuantifiedExpr):
@@ -1513,6 +1570,8 @@ class _Evaluator:
             return self._uses_scope(node.obj)
         if isinstance(node, UnaryOp):
             return self._uses_scope(node.operand)
+        if isinstance(node, Conditional):
+            return any(self._uses_scope(x) for x in (node.cond, node.then, node.else_))
         if isinstance(node, BinaryOp):
             return self._uses_scope(node.left) or self._uses_scope(node.right)
         if isinstance(node, FunctionCall):
@@ -1742,6 +1801,8 @@ class _Term:
             self.receiver = _parse_actor(m.group(2).strip())
             self.msg_name = m.group(3).strip()
             self.msg_args: list | None = None
+            # named arguments (F.3): {name: expression}, or None
+            self.msg_kwargs: dict | None = None
             try:
                 msg = _parse_expr(self.msg_name)
             except Exception:
@@ -1749,7 +1810,8 @@ class _Term:
             if isinstance(msg, FunctionCall):
                 self.msg_name = msg.name
                 self.msg_args = msg.args or None
-                for a in msg.args:
+                self.msg_kwargs = msg.kwargs or None
+                for a in list(msg.args) + list((msg.kwargs or {}).values()):
                     self.error = self.error or ev.unsupported(a, False, None, ev.actors)
             elif not (isinstance(msg, ActorRef) and msg.index is None):
                 # not a name or a call (E.3): it would never occur (N-16)
@@ -1808,9 +1870,20 @@ class _Term:
                 continue
             if self.msg_args is not None:
                 want = [self.ev.value(a, k, k) for a in self.msg_args]
-                if len(want) != len(msg["args"]) or any(
+                if not isinstance(msg["args"], list) or len(want) != len(msg["args"]) or any(
                     isinstance(w, _Marker) or not _Evaluator._equal(w, a)
                     for w, a in zip(want, msg["args"])
+                ):
+                    continue
+            if self.msg_kwargs is not None:
+                # named arguments: the message has each of them with an equal
+                # value; it may have others (F.3)
+                got = msg["args"]
+                if not isinstance(got, dict) or any(
+                    name not in got or isinstance(w, _Marker)
+                    or not _Evaluator._equal(w, got[name])
+                    for name, w in ((n, self.ev.value(e, k, k))
+                                    for n, e in self.msg_kwargs.items())
                 ):
                     continue
             out.append(msg)
@@ -1839,6 +1912,17 @@ class _Term:
             return bool(self.matching_messages(k))
         return self._becomes_true(k)
 
+    def count(self, k: int, created: list[dict]) -> int:
+        """The number of occurrences at observation k of a content that is
+        an event (one per creation) or a message (one per message)."""
+        if self.error:
+            return 0
+        if self.kind == "event":
+            return sum(1 for e in created if e["name"] == self.text)
+        if self.kind == "message":
+            return len(self.matching_messages(k))
+        return 0
+
     def content(self, k: int, n: int, created: list[dict]) -> Any:
         """The value of a content at observation k, given observations
         0..n. An event or a message is decided at its own observation."""
@@ -1857,6 +1941,8 @@ class _NormInst:
         self.until = _Term(d.until, events, ev) if d.until else None
         self.content = _Term(d.content, events, ev, temporal=True)
         self.deadline = _deadline(d)
+        self.limit = getattr(d, "limit", None)
+        self.count = 0                     # occurrences of the content (limit:)
         self.frozen: str | None = None
         bad = getattr(d, "invalid_deadline", None)
         if bad is not None:
@@ -1872,6 +1958,9 @@ class _NormInst:
         self.elapsed_before: Any = 0       # active time before the current stretch
         self.elapsed_start: Any = 0        # active time counted at activation (transform)
         self.judge_from = 0
+        # The time (on the clock of the deadlines) at which a suspension
+        # with a period ends (`effects.for`), or None.
+        self.resume_at: Any = None
         self.candidates: list[int] = []    # observations whose content is undecided
         self.time: float | None = None
         self.reason = self.frozen or "not activated"
@@ -1906,6 +1995,16 @@ class _NormInst:
 
 
 # === The engine ============================================================
+
+def _purpose_of(d: NormDef) -> dict:
+    """The interests a norm serves and its basis (purpose 0.1, Appendix M,
+    M.9) as the keys ``serves`` and ``basis`` of a record, or no key when
+    the version that defines the norm does not declare the extension."""
+    p = getattr(d, "_purpose", None)
+    if p is None:
+        return {}
+    return {"serves": list(p["serves"]), "basis": [dict(b) for b in p["basis"]]}
+
 
 class _Engine:
     def __init__(self, contract: ContractDef, trace: Trace, loader=None,
@@ -2027,9 +2126,19 @@ class _Engine:
     def _log(self, n: int, kind: str, text: str, **more: Any) -> None:
         self.timeline.append({"t": self.obs[n].t, "kind": kind, "text": text, **more})
 
-    def _set(self, norm: _NormInst, n: int, state: str, reason: str, log: bool = True) -> None:
-        t = self.obs[n].t
+    def _real(self, x: Any, n: int) -> Any:
+        """The time of the trace at the time x of the deadlines (they are
+        the same without regimes)."""
+        return x
+
+    def _set(self, norm: _NormInst, n: int, state: str, reason: str, log: bool = True,
+             at: Any = None) -> None:
+        """Change the state of a norm instance at observation n, or at the
+        earlier time `at` (on the clock of the deadlines) at which it
+        happened (the end of the period of a suspension)."""
+        t = self.obs[n].t if at is None else at
         old = norm.state
+        norm.resume_at = None
         if old == "active" and norm.active_since is not None:
             norm.elapsed_before += t - norm.active_since
         norm.state = state
@@ -2049,7 +2158,21 @@ class _Engine:
         norm.history.append({"t": t, "from": old, "state": state, "reason": reason})
         if log:
             self._log(n, "norm", f"{norm.d.id}: {old} -> {state} ({reason})",
-                      norm=norm.d.id, state=state)
+                      norm=norm.d.id, state=state, **({} if at is None else {"t": t}))
+
+    def _resume_due(self, n: int) -> None:
+        """Before anything else at observation n: the suspensions whose
+        period (`effects.for`) has run out by then end, each at the time
+        at which its period ended, in the order of those times
+        (docs/design/suspend-period.md)."""
+        now = self._now(n)
+        due = [x for x in self.norms if x.state == "suspended" and x.resume_at is not None
+               and x.resume_at <= now]
+        for x in sorted(due, key=lambda x: x.resume_at):
+            at = x.resume_at
+            self._set(x, n, "active",
+                      f"the period of the suspension ended at t={_fmt_t(self._real(at, n))}",
+                      at=at)
 
     def _is_bearer(self, norm: _NormInst, performer: str | None, n: int) -> bool:
         if performer is None or norm.bearer_ref is None:
@@ -2144,7 +2267,8 @@ class _Engine:
                     changes.append(f"deadline changes from {_fmt_d(o.d.deadline_ms)} "
                                    f"to {_fmt_d(nd.deadline_ms)}")
                 elapsed = inst.elapsed(self._now(n))
-                late = (nd.kind in ("obligation", "prohibition") and inst.deadline is not None
+                late = (nd.kind in ("obligation", "prohibition", "permission")
+                        and inst.deadline is not None
                         and not inst.frozen and elapsed > inst.deadline)
                 # F.6: the window of a late instance has closed. Without a
                 # pending candidate it is decided now, before step 1, also
@@ -2162,6 +2286,11 @@ class _Engine:
                     self._set(inst, n, "violated", f"amendment: {why}", log=False)
                     self._amend_violated.append(inst)
                     effect(oid, "carry_over", state, "violated", why)
+                elif late and nd.kind == "permission":
+                    why = (f"the elapsed time of {_fmt_t(elapsed)}s exceeds the new deadline "
+                           f"of {_fmt_t(inst.deadline)}s; the permission has lapsed")
+                    self._set(inst, n, "discharged", f"amendment: {why}", log=False)
+                    effect(oid, "carry_over", state, "discharged", why)
                 elif late:
                     why = (f"the elapsed time of {_fmt_t(elapsed)}s exceeds the new deadline "
                            f"of {_fmt_t(inst.deadline)}s; the window has closed")
@@ -2192,7 +2321,7 @@ class _Engine:
                        f"'{target}' is {what}; nothing more happens")
             else:
                 effect(o.d.id, "transform", state, "discharged", f"transformed to {target}")
-                timed = x.d.kind in ("obligation", "prohibition")
+                timed = x.d.kind in ("obligation", "prohibition", "permission")
                 x.elapsed_before = elapsed if timed else 0
                 x.elapsed_start = x.elapsed_before
                 self._set(x, n, "active", f"amendment: transformed from {o.d.id}", log=False)
@@ -2216,7 +2345,8 @@ class _Engine:
         inst = self._norm(nd)
         self._warn_frozen(inst)
         for attr in ("state", "verdict", "activated_at", "activated_index", "active_since",
-                     "elapsed_before", "judge_from", "time", "history", "elapsed_start"):
+                     "elapsed_before", "judge_from", "time", "history", "elapsed_start",
+                     "count", "resume_at"):
             setattr(inst, attr, getattr(o, attr))
         if hasattr(o, "clocks"):
             inst.clocks = o.clocks
@@ -2267,6 +2397,7 @@ class _Engine:
         o = self.obs[n]
         if n == 0:
             self._start()
+        self._resume_due(n)                           # before F.6 and step 1
         self._amend_violated = []
         if o.amend:
             self._amend(n, o.amend)                   # F.6, before step 1
@@ -2402,6 +2533,7 @@ class _Engine:
                 if eff is None:
                     continue
                 why = f"power {p.d.id} exercised by {performer}"
+                period = getattr(eff, "suspend_for_ms", None)
                 for names, source, target in (
                     (eff.activate, ("inactive",), "active"),
                     (eff.suspend, ("active",), "suspended"),
@@ -2411,7 +2543,11 @@ class _Engine:
                     for name in names:
                         norm = self.by_id.get(name)
                         if norm is not None and not norm.frozen and norm.state in source:
-                            self._set(norm, n, target, why)
+                            if target == "suspended" and period is not None:
+                                self._set(norm, n, target, f"{why}, for {_fmt_d(period)}")
+                                norm.resume_at = self._now(n) + Fraction(period, 1000)
+                            else:
+                                self._set(norm, n, target, why)
 
     def _triggers(self, n: int, created: list[dict]) -> None:
         for norm in self.norms:
@@ -2423,6 +2559,37 @@ class _Engine:
                 self._log(n, "ignored",
                           f"{norm.d.id}: trigger ignored, the norm is {norm.state}", norm=norm.d.id)
 
+    def _judge_limit(self, norm: _NormInst, n: int, created: list[dict], clock: Any,
+                     violated: list[_NormInst], real: Any = None) -> None:
+        """Step 4 for an active norm with `limit:` (F.5, item 9): its
+        content is a message or an event, and each occurrence counts. A
+        prohibition is violated by an occurrence beyond the limit, a
+        permission is discharged when the limit is reached."""
+        kind = norm.d.kind
+        elapsed = norm.elapsed(clock)
+        in_window = norm.deadline is None or elapsed <= norm.deadline
+        new = 0
+        if in_window and norm.d.id not in self._exempt.get(n, ()):
+            new = norm.content.count(n, created)
+            norm.count += new
+        if kind == "prohibition" and new and norm.count > norm.limit:
+            self._set(norm, n, "violated",
+                      f"content occurred {norm.count} times, more than the limit of "
+                      f"{norm.limit}: {norm.content.text}")
+            violated.append(norm)
+        elif kind == "prohibition" and not in_window:
+            due = norm.closed_at(clock)
+            if due is None:
+                due = clock - (elapsed - norm.deadline)
+            if real is not None:
+                due = real(due, n)
+            self._set(norm, n, "fulfilled",
+                      f"window of {_fmt_t(norm.deadline)}s closed at t={_fmt_t(due)} "
+                      f"with the content {norm.count} times, within the limit of {norm.limit}")
+        elif kind == "permission" and norm.count >= norm.limit:
+            self._set(norm, n, "discharged",
+                      f"limit of {norm.limit} reached: content occurred {norm.count} times")
+
     def _judge(self, n: int, created: list[dict]) -> list[_NormInst]:
         t = self.obs[n].t
         violated: list[_NormInst] = []
@@ -2430,7 +2597,9 @@ class _Engine:
             if norm.frozen or n < norm.judge_from:
                 continue
             kind = norm.d.kind
-            if norm.state == "active" and kind in ("obligation", "prohibition"):
+            if norm.state == "active" and norm.limit is not None:
+                self._judge_limit(norm, n, created, t, violated)
+            elif norm.state == "active" and kind in ("obligation", "prohibition"):
                 elapsed = norm.elapsed(t)
                 open_ = norm.deadline is None or elapsed <= norm.deadline
                 if open_:
@@ -2468,6 +2637,15 @@ class _Engine:
                         self._set(norm, n, "fulfilled",
                                   f"window of {_fmt_t(norm.deadline)}s closed at "
                                   f"t={_fmt_t(due)} without the content")
+            if (norm.state == "active" and kind == "permission" and norm.deadline is not None
+                    and norm.elapsed(t) > norm.deadline):
+                # a permission lapses when its deadline has passed (F.5, item 4),
+                # also one with `limit:` that has not reached the limit
+                due = norm.closed_at(t)
+                if due is None:
+                    due = t - (norm.elapsed(t) - norm.deadline)
+                self._set(norm, n, "discharged",
+                          f"deadline of {_fmt_t(norm.deadline)}s passed at t={_fmt_t(due)}")
             if (norm.state in ("active", "suspended") and norm.until is not None
                     and norm.until.occurs(n, created)):
                 self._set(norm, n, "discharged", f"until occurred: {norm.until.text}")
@@ -2483,6 +2661,9 @@ class _Engine:
             "reparation": ov.reparation if ov else None,
             "reparation_activated": False,
             "transition": None,
+            # the interests and the basis of the norm, so that the record
+            # leads to the version of the provision (Appendix M, M.9)
+            **_purpose_of(norm.d),
         }
         notes = []
         if ov and ov.reparation and activate:
@@ -2535,6 +2716,10 @@ class _Engine:
                 else:
                     self._set(norm, n, "violated", f"{why} after the deadline without the content")
                     late.append(norm)
+            elif in_force and kind == "prohibition" and norm.limit is not None:
+                self._set(norm, n, "fulfilled",
+                          f"{why} with the content {norm.count} times, within the limit "
+                          f"of {norm.limit}")
             elif in_force and kind == "prohibition":
                 self._set(norm, n, "fulfilled", f"{why} without the content")
             else:
@@ -2592,6 +2777,7 @@ class _Engine:
             "state": n.state, "verdict": n.verdict,
             "activated_at": n.activated_at, "time": n.time, "reason": n.reason,
             "evaluable": n.frozen is None, "history": n.history,
+            **_purpose_of(n.d),
         } for n in self.norms]
         for key in ("assume", "guarantee"):
             for pos, i in enumerate(self.items[key], start=1):
@@ -2899,6 +3085,7 @@ class _RegimeEngine(_Engine):
         self._check_state(n)
         if n == 0:
             self._start()          # the instance starts and ends here
+        self._resume_due(n)
         if self.lifecycle and o.state_after in self.lifecycle.terminal:
             reason = f"terminal state {o.state_after}"
         elif o.end is True:
@@ -2911,10 +3098,12 @@ class _RegimeEngine(_Engine):
     def _amend(self, n: int, name: str) -> None:
         raise NormsEvalError(_REGIMES_NO_AMEND)
 
-    def _set(self, norm: _NormInst, n: int, state: str, reason: str, log: bool = True) -> None:
+    def _set(self, norm: _NormInst, n: int, state: str, reason: str, log: bool = True,
+             at: Any = None) -> None:
         o = self.obs[n]
-        t, c = o.t, o.c
+        t, c = (o.t, o.c) if at is None else (self._real(at, n), at)
         old = norm.state
+        norm.resume_at = None
         if old == "active" and norm.active_since is not None:
             norm.elapsed_before += c - norm.active_since
         norm.state = state
@@ -2935,7 +3124,7 @@ class _RegimeEngine(_Engine):
         norm.clocks.append(c)
         if log:
             self._log(n, "norm", f"{norm.d.id}: {old} -> {state} ({reason})",
-                      norm=norm.d.id, state=state)
+                      norm=norm.d.id, state=state, **({} if at is None else {"t": t}))
 
     def _judge(self, n: int, created: list[dict]) -> list[_NormInst]:
         c = self.obs[n].c
@@ -2944,7 +3133,9 @@ class _RegimeEngine(_Engine):
             if norm.frozen or n < norm.judge_from:
                 continue
             kind = norm.d.kind
-            if norm.state == "active" and kind in ("obligation", "prohibition"):
+            if norm.state == "active" and norm.limit is not None:
+                self._judge_limit(norm, n, created, c, violated, self._real)
+            elif norm.state == "active" and kind in ("obligation", "prohibition"):
                 elapsed = norm.elapsed(c)
                 open_ = norm.deadline is None or elapsed <= norm.deadline
                 if open_:
@@ -2983,6 +3174,16 @@ class _RegimeEngine(_Engine):
                         self._set(norm, n, "fulfilled",
                                   f"window of {_fmt_t(norm.deadline)}s closed at "
                                   f"t={_fmt_t(due)} without the content")
+            if (norm.state == "active" and kind == "permission" and norm.deadline is not None
+                    and norm.elapsed(c) > norm.deadline):
+                # a permission lapses when its deadline has passed (F.5, item 4),
+                # also one with `limit:` that has not reached the limit
+                due = norm.closed_at(c)
+                if due is None:
+                    due = c - (norm.elapsed(c) - norm.deadline)
+                due = self._real(due, n)
+                self._set(norm, n, "discharged",
+                          f"deadline of {_fmt_t(norm.deadline)}s passed at t={_fmt_t(due)}")
             if (norm.state in ("active", "suspended") and norm.until is not None
                     and norm.until.occurs(n, created)):
                 self._set(norm, n, "discharged", f"until occurred: {norm.until.text}")
@@ -3018,6 +3219,10 @@ class _RegimeEngine(_Engine):
                 else:
                     self._set(norm, n, "violated", f"{why} after the deadline without the content")
                     late.append(norm)
+            elif in_force and kind == "prohibition" and norm.limit is not None:
+                self._set(norm, n, "fulfilled",
+                          f"{why} with the content {norm.count} times, within the limit "
+                          f"of {norm.limit}")
             elif in_force and kind == "prohibition":
                 self._set(norm, n, "fulfilled", f"{why} without the content")
             else:
@@ -3761,6 +3966,7 @@ class _VersionRegimeEngine(_RegimeEngine):
         self._amend_violated = []
         if n == 0:
             self._start()          # the instance starts and ends here
+        self._resume_due(n)
         if o.amend:
             self._amend(n, o.amend)
         self._check_state(n)
@@ -3998,6 +4204,24 @@ def load_version(path) -> SoSDefinition:
     if not check.ok:
         errors = "\n".join(f"  {e}" for e in check.errors)
         raise NormsEvalError(f"{path} has {len(check.errors)} type-check error(s):\n{errors}")
+    return attach_purpose(sos)
+
+
+def attach_purpose(sos: SoSDefinition) -> SoSDefinition:
+    """Give each norm of a version that declares purpose 0.1 the interests
+    it serves and its basis (Appendix M, M.9), which the engine writes
+    into the records of its verdicts. Without the extension, or with an
+    error of it, nothing is given and the records are as before."""
+    if getattr(sos, "_purpose_attached", False):
+        return sos
+    from .purpose import norm_purposes
+    table = norm_purposes(sos)
+    for c in sos.contracts:
+        own = table.get(c.id, {})
+        for d in c.norms:
+            if d.id in own:
+                d._purpose = own[d.id]
+    sos._purpose_attached = True
     return sos
 
 
@@ -4017,6 +4241,9 @@ def evaluate(sos: SoSDefinition, trace: Trace, contract_id: str | None = None,
     Returns a JSON-serializable dict; see the README for its keys."""
     if not norms_declared(sos):
         raise NormsEvalError("the file does not declare 'norms: 0.1' under extensions:")
+    attach_purpose(sos)
+    for info in chain.infos if chain is not None else ():
+        attach_purpose(info.sos)
     contract = select_contract(sos, contract_id)
 
     def load(name: str) -> SoSDefinition:
@@ -4024,7 +4251,7 @@ def evaluate(sos: SoSDefinition, trace: Trace, contract_id: str | None = None,
             new = versions[name]
             if not norms_declared(new):
                 raise NormsEvalError(f"{name} does not declare 'norms: 0.1' under extensions:")
-            return new
+            return attach_purpose(new)
         base = Path(trace.path).parent if trace.path else Path(".")
         return load_version(base / name)
 
@@ -4122,7 +4349,7 @@ def version_chain(sos: SoSDefinition, path: Any = None, version_paths: Any = (),
 
 def parse_duration_seconds(text: Any) -> Fraction:
     """A duration (`3600s`, `1h`, `500ms`) or a number of seconds, exactly."""
-    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(ms|s|min|h)?\s*", str(text))
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(ms|s|min|h|d)?\s*", str(text))
     if not m:
         raise NormsEvalError(f"not a duration: {text!r} (write it as 3600s, 60min, 1h or 500ms)")
     return Fraction(Decimal(m.group(1))) * Fraction(_UNIT_SECONDS[m.group(2) or "s"])
@@ -4189,6 +4416,12 @@ def format_text(result: dict) -> str:
                 extra.append(f"requested transition to {v['transition']}")
             if v["sanction"]:
                 extra.append(f"sanction: {v['sanction']}")
+            if "serves" in v:
+                # purpose 0.1 (Appendix M, M.9)
+                extra.append("serves " + (", ".join(v["serves"]) or "no interest"))
+                extra.append("basis " + (", ".join(
+                    b["source"] + (f" {b['provision']}" if b.get("provision") else "")
+                    for b in v["basis"]) or "none"))
             rows.append([f"t={_fmt_t(v['t'])}", v["norm"], v["severity"], v["verdict"],
                          "; ".join(extra)])
         lines += _table(rows)

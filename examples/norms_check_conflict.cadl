@@ -12,7 +12,8 @@
 #   is always violated;
 # - the power audit belongs to AUDITOR, but the counts-as rule makes a
 #   self test of the robot count as an inspection, so the act is always
-#   performed by the robot and the power is never exercised.
+#   performed by the robot and the power is never exercised (`cadl check`
+#   also warns of this one, N-19).
 #
 #   cadl norms-check examples/norms_check_conflict.cadl --bindings i=1
 #

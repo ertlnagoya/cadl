@@ -297,12 +297,16 @@ class TestRules:
                                deadline=bad)))
         assert with_rule(res.errors, "N-4")
 
-    @pytest.mark.parametrize("kind", ["permission", "power"])
-    def test_n4_deadline_only_obligation_prohibition(self, kind):
+    def test_n4_no_deadline_on_a_power(self):
         res = check(COUNTS_AS, norms(OBLIGATION, norm(
-            id="n", kind=kind, bearer="D", content="reassignment", deadline="5s",
+            id="n", kind="power", bearer="D", content="reassignment", deadline="5s",
             effects="{discharge: [ack]}")))
         assert any("cannot have a deadline" in e for e in with_rule(res.errors, "N-4"))
+
+    def test_n4_deadline_on_a_permission(self):
+        res = check(COUNTS_AS, norms(OBLIGATION, norm(
+            id="n", kind="permission", bearer="D", content="reassignment", deadline="5s")))
+        assert not with_rule(res.errors, "N-4")
 
     @pytest.mark.parametrize("kind", ["permission", "power"])
     def test_n4_on_violation_only_obligation_prohibition(self, kind):
@@ -730,13 +734,13 @@ class TestRules:
         (error,) = with_rule(res.errors, "N-4")
         assert hint in error
         # the advice is given once
-        assert error.count("integer followed by ms, s, min or h") == 1, error
+        assert error.count("integer followed by ms, s, min, h or d") == 1, error
 
     def test_n4_other_deadline(self):
         res = check(norms(norm(id="a", kind="obligation", bearer="D", content='"D.x > 0"',
                                deadline="soon")))
         (error,) = with_rule(res.errors, "N-4")
-        assert "write an integer followed by ms, s, min or h (for example 5s)" in error
+        assert "write an integer followed by ms, s, min, h or d (for example 5s)" in error
 
     def test_lifecycle_deadline_hint(self):
         res = check("""
@@ -825,7 +829,7 @@ class TestIR:
         ack, rep, pw = c["norms"]
         assert list(ack) == [
             "id", "kind", "bearer", "counterparty", "trigger", "until", "content",
-            "deadline_ms", "on_violation_severity", "on_violation_sanction",
+            "deadline_ms", "limit", "on_violation_severity", "on_violation_sanction",
             "on_violation_reparation", "on_violation_transition",
             "effects_activate", "effects_suspend", "effects_resume",
             "effects_discharge", "on_amendment", "transform_to",
@@ -868,6 +872,7 @@ class TestIR:
             "until": None,
             "content": "ROBOT[i] -> DISPATCHER : ack(accepted)",
             "deadline_ms": 5000,
+            "limit": None,
             "on_violation_severity": "Major",
             "on_violation_sanction": None,
             "on_violation_reparation": "report_failure",

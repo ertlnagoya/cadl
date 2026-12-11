@@ -46,7 +46,7 @@ from typing import Any
 from ...ast_nodes import ContractDef, SoSDefinition
 from ..emitter import sanitize_id
 from ..norms_ir import (
-    EFFECT_KINDS, NormsTargetUnsupported, apply_limits, build_ir, check_contract_id,
+    EFFECT_KINDS, MonitorTooLarge, NormsTargetUnsupported, apply_limits, build_ir, check_contract_id,
 )
 
 BASE = Path(__file__).with_name("norms_monitor_base.sol")
@@ -93,7 +93,7 @@ _REGIME_EDITS = [
 
 # What the regime part adds to the runtime code of the monitor (bytes),
 # measured with solc 0.8.24 and 0.8.37 and rounded up.
-REGIMES_RUNTIME = 3300
+REGIMES_RUNTIME = 3100
 
 
 def _base(regimes: dict | None) -> str:
@@ -106,7 +106,7 @@ def _base(regimes: dict | None) -> str:
     return text + "\n\n" + REGIMES_PART.read_text(encoding="utf-8").rstrip("\n")
 SCALE = 10 ** 6
 _OPS = {"lit": 0, "name": 1, "sym": 2, "mem": 3, "req": 4, "not": 5, "and": 6, "or": 7,
-        "bin": 8, "in": 9, "within": 10, "throughout": 11, "until": 12}
+        "bin": 8, "in": 9, "within": 10, "throughout": 11, "until": 12, "ite": 14}
 _BOPS = {"==": 0, "!=": 1, "<": 2, "<=": 3, ">": 4, ">=": 5, "+": 6, "-": 7}
 _KINDS = {"obligation": 0, "permission": 1, "prohibition": 2, "power": 3}
 _TERMS = {"event": 1, "message": 2, "predicate": 3}
@@ -118,41 +118,202 @@ INITCODE_LIMIT = 49152
 # EIP-170: the runtime code of a contract (and of each library) is at most
 # 24576 bytes.
 RUNTIME_LIMIT = 24576
+# EIP-7825 (from the Osaka fork): the gas limit of one transaction is at
+# most 2**24, so a contract whose creation needs more cannot be deployed.
+CREATION_GAS_LIMIT = 2 ** 24
 # The solc versions the generated file has been compiled and run with.
 SOLC_CHECKED = ("0.8.24", "0.8.37")
 # Upper estimates of the runtime code of the contract and the libraries:
 # they do not depend on the CADL contract (its model is data written by
 # the constructor). Measured with the versions above, the optimizer with 1
 # and with 200 runs, plus 3 %; tests/test_norms_monitor_targets.py checks
-# them against solc.
-RUNTIME_ESTIMATE = {"monitor": 17250, "CadlNormsValues": 7810, "CadlNormsEval": 11550,
-                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 12200,
+# them against solc. From cadl 0.3.55 settle and onViolation are in
+# CadlNormsActs (the monitor was 17 250 bytes, CadlNormsActs 12 200).
+RUNTIME_ESTIMATE = {"monitor": 16420, "CadlNormsValues": 7810, "CadlNormsEval": 11670,
+                    "CadlNormsItems": 2370, "CadlNormsWindows": 5490, "CadlNormsActs": 17790,
                     "CadlNormsMulti": 16270}
 
 
 def estimated_initcode(text: str) -> int:
     """An upper estimate of the creation code of the generated contract
-    (solc 0.8.24 or later, with the optimizer, 1 or 200 runs): the runtime code and the constructor,
-    which grows with its statements and its texts. Fitted to compiled
-    monitors (1.8 to 3.6 x 10^4 bytes) and kept above each of them."""
+    (solc 0.8.24 to 0.8.37, the optimizer with 1 to 200 runs): the runtime
+    code and the constructor, which grows with its statements and its texts.
+
+    Fitted to the larger of the codes that solc 0.8.24 and 0.8.37 write with
+    200 runs (more runs give larger code than 1 run, by up to 7 %), so that
+    it is above each of them, plus 2 %: 39 monitors without versions, and
+    25 with versions (with and without regimes), where a node of the
+    expression table (`_node`) costs more than the other statements. The
+    estimate is 2 to 7 % above these codes. Before cadl 0.3.55 the estimate
+    was fitted with 1 run and some monitors with versions were up to 5 %
+    larger than it with 200 runs."""
     ctor = text.rsplit("    constructor(address reporter_", 1)[1]
     statements = sum(1 for line in ctor.splitlines() if line.strip().endswith(";"))
     texts = sum(len(h) // 2 for h in re.findall(r'hex"([0-9a-f]*)"', ctor))
-    # fitted with --optimize-runs 1; the factor covers the default of 200 runs,
-    # whose code is up to 6 % larger (the generated files ask for 1 run)
+    if " is CadlNormsMonitorVersions {" in text or " is CadlNormsMonitorRegimesVersions {" in text:
+        # a monitor with versions (norms_monitor_versions.sol), with regimes
+        # or without them
+        nodes = sum(1 for line in ctor.splitlines() if line.strip().startswith("_node("))
+        base = 28220 if " is CadlNormsMonitorRegimesVersions {" in text else 22450
+        return int(1.02 * (base + 90 * nodes + 52 * (statements - nodes) + 0.7 * texts))
     # the regime part (norms_monitor_regimes.sol) adds to the runtime code
-    base = 17500 + (REGIMES_RUNTIME if " is CadlNormsMonitorRegimes {" in text else 0)
-    versions = [VERSIONS_RUNTIME if " is CadlNormsMonitorVersions {" in text else None,
-                VERSIONS_RUNTIME + REGIMES_VERSIONS_RUNTIME
-                if " is CadlNormsMonitorRegimesVersions {" in text else None]
-    added = next((x for x in versions if x is not None), None)
-    if added is not None:
-        # a monitor with versions (norms_monitor_versions.sol): fitted to
-        # compiled monitors of two and three versions, with and without
-        # regimes (3.2 to 4.3 x 10^4 bytes), and kept 3 % above each of them
-        return int(1.03 * (RUNTIME_ESTIMATE["monitor"] + added + 58 * statements
-                           + 1.3 * texts + 3000))
-    return int(1.08 * (base + 72 * statements + 1.3 * texts))
+    base = 19090 + (REGIMES_RUNTIME if " is CadlNormsMonitorRegimes {" in text else 0)
+    return int(1.02 * (base + 71 * statements + 2.2 * texts))
+
+
+def _too_large(size: int) -> str:
+    return (f"the monitor is too large: its creation code is estimated at {size} bytes "
+            f"(an upper estimate for solc {SOLC_CHECKED[0]} to {SOLC_CHECKED[1]} with 1 to "
+            f"200 optimizer runs), above the limit of {INITCODE_LIMIT} bytes of EIP-3860; "
+            f"split the norms of the contract into two contracts, or monitor it with the "
+            f"python target")
+
+
+def _kind(text: str) -> str:
+    """The base of the generated monitor: plain, regimes, versions or
+    regimes+versions."""
+    if " is CadlNormsMonitorRegimesVersions {" in text:
+        return "regimes+versions"
+    if " is CadlNormsMonitorVersions {" in text:
+        return "versions"
+    if " is CadlNormsMonitorRegimes {" in text:
+        return "regimes"
+    return "plain"
+
+
+def runtime_estimate(text: str) -> dict:
+    """Upper estimates of the runtime code (bytes) of the monitor and of
+    each library it is linked with, for solc 0.8.24 to 0.8.37 with 1 to 200
+    optimizer runs. They do not depend on the norms of the contract."""
+    kind = _kind(text)
+    estimate = dict(RUNTIME_ESTIMATE)
+    if kind == "regimes":
+        estimate["monitor"] += REGIMES_RUNTIME
+    elif kind in ("versions", "regimes+versions"):
+        estimate["monitor"] += VERSIONS_RUNTIME + (
+            REGIMES_VERSIONS_RUNTIME if kind == "regimes+versions" else 0)
+        estimate.update(VERSIONS_LIBRARIES)
+    return estimate
+
+
+def check_limits(text: str, creation_gas_limit: int | None = None) -> None:
+    """Raise `MonitorTooLarge` when an estimate of the generated monitor is
+    above a limit: the runtime code of the monitor or a library (EIP-170),
+    the creation code (EIP-3860), or, when `creation_gas_limit` is given,
+    the gas of its creation (CREATION_GAS_LIMIT: EIP-7825)."""
+    big = {k: v for k, v in runtime_estimate(text).items() if v > RUNTIME_LIMIT}
+    if big:
+        raise MonitorTooLarge([
+            f"the runtime code of {', '.join(big)} is estimated above the limit of "
+            f"{RUNTIME_LIMIT} bytes of EIP-170"])
+    size = estimated_initcode(text)
+    if size > INITCODE_LIMIT:
+        raise MonitorTooLarge([_too_large(size)])
+    if creation_gas_limit is None:
+        return
+    gas = estimated_creation_gas(text)
+    if gas > creation_gas_limit:
+        what = ("of one transaction of EIP-7825 (from the Osaka fork)"
+                if creation_gas_limit == CREATION_GAS_LIMIT else "given")
+        raise MonitorTooLarge([
+            f"the creation of the monitor is estimated at {gas} gas (an upper estimate for "
+            f"solc {SOLC_CHECKED[0]} to {SOLC_CHECKED[1]} with 1 to 200 optimizer runs), "
+            f"above the limit of {creation_gas_limit} gas {what}; split the norms of the "
+            f"contract, or monitor it with the python target"])
+
+
+def size_report(text: str) -> str:
+    """One line on the estimates of the monitor against the limits of the
+    EVM, with the headroom of each."""
+    rt = runtime_estimate(text)["monitor"]
+    init = estimated_initcode(text)
+    gas = estimated_creation_gas(text)
+    return (f"estimates: runtime code {rt} B of {RUNTIME_LIMIT} (EIP-170, headroom "
+            f"{RUNTIME_LIMIT - rt} B); creation code {init} B of {INITCODE_LIMIT} (EIP-3860, "
+            f"headroom {INITCODE_LIMIT - init} B); creation {gas / 1e6:.2f}M gas of "
+            f"{CREATION_GAS_LIMIT / 1e6:.2f}M (EIP-7825, headroom "
+            f"{(CREATION_GAS_LIMIT - gas) / 1e6:.2f}M)")
+
+
+# The gas that the constructor of a monitor spends (cadl 0.3.55): a
+# constant by the base of the monitor, a part per statement by its kind, and
+# a part per literal that it writes to storage (a number other than 0, true,
+# a text of fewer than 32 bytes). Fitted with non-negative least squares to
+# the creation of 256 monitors (the examples, the test files and the IW3IP
+# study files, plain, with regimes and with versions; solc 0.8.24 and 0.8.37
+# with 1 and 200 runs; Hardhat, Prague) and multiplied by _CTOR_MARGIN, which
+# keeps it above each of them.
+_CTOR_GAS = {
+    # a constant by the base of the monitor
+    "plain": 89108, "regimes": 0, "versions": 0, "regimes+versions": 0,
+    # by statement
+    "node": 21117, "pat": 31247, "actor": 2676, "norm": 105420, "term": 40329, "termv": 0,
+    "version": 92001, "regime": 96509, "item": 23669, "other": 0,
+    # by literal written: a number other than 0 or true, a text of 1 to 31
+    # bytes, a storage slot of a longer text
+    "nz": 21807, "short": 10345, "longslots": 23604,
+}
+_CTOR_MARGIN = 1.09
+_CTOR_KINDS = (("node", "_node("), ("pat", "_pat("), ("actor", "_actor("), ("norm", "d = _norm("),
+               ("term", "_term("), ("termv", "tm = _term("), ("version", "_version"),
+               ("regime", "_regime"), ("item", "_item("))
+_CTOR_TOKEN = re.compile(r'hex"([0-9a-f]*)"|\b(true)\b|(?<![\w.])(-?\d+)\b')
+
+
+def _ctor_features(text: str) -> dict:
+    """What the constructor of a generated monitor writes: its statements
+    by kind, the literals other than 0, false and "" (nz, short), and the
+    slots of the texts of 32 bytes or more (one for the length and one per
+    32 bytes)."""
+    ctor = text.rsplit("    constructor(address reporter_", 1)[1]
+    st = [line.strip() for line in ctor.splitlines() if line.strip().endswith(";")]
+    out = {k: sum(1 for x in st if x.startswith(p)) for k, p in _CTOR_KINDS}
+    out["other"] = len(st) - sum(out.values())
+    out["nz"] = out["short"] = out["longslots"] = 0
+    for x in st:
+        body = x.split("(", 1)[1] if "(" in x else x.split("=", 1)[-1]
+        for h, b, n in _CTOR_TOKEN.findall(body):
+            if h:
+                size = len(h) // 2
+                if 0 < size < 32:
+                    out["short"] += 1
+                elif size:
+                    out["longslots"] += 1 + -(-size // 32)
+            elif b or (n and int(n) != 0):
+                out["nz"] += 1
+    return out
+
+
+def estimated_creation_gas(text: str) -> int:
+    """An upper estimate of the gas of the creation of the generated monitor
+    (solc 0.8.24 to 0.8.37, 1 to 200 optimizer runs): the transaction and
+    its calldata (the creation code), the code deposit (200 gas a byte of
+    the runtime code) and the constructor, which writes the model of the
+    contract to storage."""
+    init = estimated_initcode(text)
+    runtime = runtime_estimate(text)["monitor"]
+    ctor = _CTOR_GAS[_kind(text)] + sum(_CTOR_GAS[k] * v for k, v in _ctor_features(text).items())
+    return int(53000 + 16 * init + 2 * (-(-init // 32)) + 200 * runtime + _CTOR_MARGIN * ctor)
+
+
+_PERIODS_ON = "bool constant HAS_PERIODS = true;"
+
+
+def _periods(text: str, on: bool) -> str:
+    """The base with the code of periods (effects.for) kept only when a power
+    of the contract (in some version) suspends for a period: without one it
+    costs no gas."""
+    assert text.count(_PERIODS_ON) == 1
+    return text if on else text.replace(_PERIODS_ON, "bool constant HAS_PERIODS = false;")
+
+
+def _suspend_for_lines(nd: dict) -> list[str]:
+    """The period of the suspensions of a power (effects.for), if any
+    (docs/design/suspend-period.md)."""
+    if nd.get("suspend_for") is None:
+        return []
+    return ["        d.hasSuspendFor = true;",
+            f"        d.suspendFor = {scaled(nd['suspend_for'], 'effects.for')};"]
 
 
 def monitor_name(contract_id: str) -> str:
@@ -208,6 +369,8 @@ def _children(node: dict) -> list[int]:
         return [node["l"], *node["items"]]
     if op == "until":
         return [node["p"], node["q"]]
+    if op == "ite":
+        return [node["c"], node["t"], node["e"]]
     return []
 
 
@@ -520,6 +683,8 @@ def _node_lines(nodes: list[dict], skip: set, general: frozenset = frozenset()) 
             a, d = nd["x"], scaled(nd["d"], where)
         elif op == "until":
             a, b, d = nd["p"], nd["q"], scaled(nd["d"], where)
+        elif op == "ite":
+            a, b, items = nd["c"], nd["t"], [nd["e"]]
         code = _OP_GVAL if k in general else _OPS[op]
         out.append(f"        _node({code}, {bop}, {a}, {b}, {d}, {ik}, {s1}, {s2}, {s3}, "
                    f"{lk}, {ln}, {ls});")
@@ -539,10 +704,20 @@ def _header(name: str, regimes: dict | None) -> list[str]:
             "            CadlNormsMonitorRegimes(reporter_, orchestrator_) {"]
 
 
-def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef) -> str:
+def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef,
+                               name: str | None = None,
+                               creation_gas_limit: int | None = None,
+                               check: bool = True) -> str:
     """The Solidity text of the monitor of one contract. Raises
-    `NormsTargetUnsupported` for a contract that cannot be monitored."""
+    `NormsTargetUnsupported` for a contract that cannot be monitored, and
+    `MonitorTooLarge` for one above a limit of the EVM (EIP-170, EIP-3860,
+    and the gas of its creation when `creation_gas_limit` is given, as
+    `norms_monitors` gives CREATION_GAS_LIMIT). `name`: the name of the
+    Solidity contract (default `monitor_name(contract.id)`). `check`: False
+    skips the limits (the shared form reads the model of this text, see
+    norms_monitor_shared.py)."""
     check_contract_id(contract.id)
+    sol_name = name or monitor_name(contract.id)
     from ..norms_ir import regime_data
     regimes = regime_data(sos, contract)
     ir = solidity_ir(sos, contract)
@@ -587,6 +762,7 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef) -> str
             terms.append(f"        _pat(tm.sender, {_pat_args(t['sender'])});")
             terms.append(f"        _pat(tm.receiver, {_pat_args(t['receiver'])});")
             terms.extend(f"        tm.args.push({a});" for a in (t["args"] or []))
+            terms.extend(f"        tm.argNames.push({_s(k)});" for k in (t.get("arg_names") or []))
         else:
             root = t.get("expr") or 0
             terms.append(f"        _term({kind}, {_s(t['text'])}, {root}, \"\", false);")
@@ -603,6 +779,8 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef) -> str
             f"{scaled(deadline, 'deadline') if deadline is not None else 0}, "
             f"{str(nd['target']).lower()});")
         norm_lines += _window_lines(ir, nd)
+        if nd.get("limit") is not None:
+            norm_lines.append(f"        d.hasLimit = true; d.limit = {int(nd['limit'])};")
         if nd["bearer"] is not None:
             norm_lines.append("        d.hasBearer = true;")
             norm_lines.append(f"        _pat(d.bearer, {_pat_args(nd['bearer'])});")
@@ -620,6 +798,7 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef) -> str
             norm_lines.append(f"        d.transition = {_s(nd['transition'])};")
         for kind in EFFECT_KINDS:
             norm_lines += [f"        d.{kind}.push({x});" for x in nd["effects"][kind]]
+        norm_lines += _suspend_for_lines(nd)
     rule_lines = []
     for r in ir["rules"]:
         when = -1 if r["error"] else term(r["when"])
@@ -646,14 +825,16 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef) -> str
         body.append(f"        regime = {_s(regimes['initial'])};")
         body += [f"        _regime({_s(r)}, {str(r in regimes['out']).lower()});"
                  for r in regimes["regimes"]]
-    name = monitor_name(contract.id)
-    base = _base(regimes)
+    name = sol_name
+    base = _periods(_base(regimes), any(nd.get("suspend_for") is not None for nd in ir["norms"]))
     lines = [
         "// SPDX-License-Identifier: Apache-2.0",
         f"// Norms monitor of contract {sanitize_id(contract.id)} (Appendix F of the CADL",
-        "// specification, norms 0.1). Generated by `cadl codegen -t solidity`. Do not edit.",
+        "// specification, norms 0.1), one per contract instance. Generated by",
+        "// `cadl codegen -t solidity --per-instance`. Do not edit.",
         "// Compile with solc 0.8.24 to 0.8.37 and --optimize --optimize-runs 1 (without the",
-        "// optimizer the runtime code exceeds the limit of EIP-170); deploy and link the",
+        "// optimizer the runtime code exceeds the limit of EIP-170; more runs give larger",
+        "// code, and the size check of cadl codegen holds up to 200 runs); deploy and link the",
         "// libraries CadlNormsValues, CadlNormsEval, CadlNormsWindows, CadlNormsMulti,",
         "// CadlNormsItems and CadlNormsActs, in this order.",
         f"// Checked with solc {' and '.join(SOLC_CHECKED)}.",
@@ -669,19 +850,8 @@ def generate_norms_monitor_sol(sos: SoSDefinition, contract: ContractDef) -> str
         "",
     ]
     text = "\n".join(lines)
-    estimate = dict(RUNTIME_ESTIMATE)
-    if regimes is not None:
-        estimate["monitor"] += REGIMES_RUNTIME
-    big = {k: v for k, v in estimate.items() if v > RUNTIME_LIMIT}
-    if big:
-        raise NormsTargetUnsupported([
-            f"the runtime code of {', '.join(big)} is estimated above the limit of "
-            f"{RUNTIME_LIMIT} bytes of EIP-170"])
-    size = estimated_initcode(text)
-    if size > INITCODE_LIMIT:
-        raise NormsTargetUnsupported([
-            f"the monitor is too large: its creation code is estimated at {size} bytes, above "
-            f"the limit of {INITCODE_LIMIT} bytes of EIP-3860"])
+    if check:
+        check_limits(text, creation_gas_limit)
     return text
 
 
@@ -967,7 +1137,8 @@ def _shift_ir(ir: dict, off: int) -> dict:
 
 
 _NODE_KEYS = {"not": ("x",), "within": ("x",), "throughout": ("x",), "and": ("l", "r"),
-              "or": ("l", "r"), "bin": ("l", "r"), "in": ("l",), "until": ("p", "q")}
+              "or": ("l", "r"), "bin": ("l", "r"), "in": ("l",), "until": ("p", "q"),
+              "ite": ("c", "t", "e")}
 
 
 def _shape(nodes: list[dict], root: int) -> str:
@@ -1028,19 +1199,23 @@ def versions_chain(sos_list: list, contract_id: str) -> tuple:
 # What the versions part adds to the runtime code of the monitor (bytes),
 # and the runtime code of the libraries it changes or adds, measured with
 # solc 0.8.24 and 0.8.37, the optimizer with 1 and with 200 runs, plus 3 %.
-VERSIONS_RUNTIME = 3500
+VERSIONS_RUNTIME = 2400
 # and what the part for versions with regimes adds to that
-REGIMES_VERSIONS_RUNTIME = 3600
+REGIMES_VERSIONS_RUNTIME = 4750
 VERSIONS_LIBRARIES = {"CadlNormsItems": 2550, "CadlNormsVersions": 13700}
 
 
 def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDef,
-                                        versions: list) -> str:
+                                        versions: list, name: str | None = None,
+                                        creation_gas_limit: int | None = None,
+                                        check: bool = True) -> str:
     """The Solidity monitor of one contract that follows the versions of a
     run (Appendix K, K.11): `sos` and `versions` (parsed files) are the
     versions; they form one sequence by previous:. The orchestrator sets the
-    version in force with setVersion."""
+    version in force with setVersion. `name`, `creation_gas_limit`: as for
+    `generate_norms_monitor_sol`."""
     check_contract_id(contract.id)
+    sol_name = name or monitor_name(contract.id)
     chain, contracts = versions_chain([sos, *versions], contract.id)
     names = chain.names()
     # versions with regime bindings (K.11, "Versions and regimes")
@@ -1145,6 +1320,7 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
             terms.append(f"        _pat(tm.sender, {_pat_args(t['sender'])});")
             terms.append(f"        _pat(tm.receiver, {_pat_args(t['receiver'])});")
             terms.extend(f"        tm.args.push({a});" for a in (t["args"] or []))
+            terms.extend(f"        tm.argNames.push({_s(k)});" for k in (t.get("arg_names") or []))
         else:
             root = t.get("expr") or 0
             terms.append(f"        _term({kind}, {_s(t['text'])}, {root}, \"\", false);")
@@ -1187,6 +1363,8 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
                 version_lines.append(f"        _shareContent({pos_of[u][nd['id']]});")
             else:
                 version_lines += _window_lines(s, nd)
+            if nd.get("limit") is not None:
+                version_lines.append(f"        d.hasLimit = true; d.limit = {int(nd['limit'])};")
             if nd["bearer"] is not None:
                 version_lines.append("        d.hasBearer = true;")
                 version_lines.append(f"        _pat(d.bearer, {_pat_args(nd['bearer'])});")
@@ -1202,6 +1380,7 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
                 version_lines.append(f"        d.transition = {_s(nd['transition'])};")
             for kind in EFFECT_KINDS:
                 version_lines += [f"        d.{kind}.push({x});" for x in nd["effects"][kind]]
+            version_lines += _suspend_for_lines(nd)
             d = src[nd["id"]]
             how = d.on_amendment or "carry_over"
             if _ON_AMENDMENT.get(how, 0):
@@ -1225,22 +1404,24 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
     body.append("        NormDef storage d;")
     body += version_lines
 
-    name = monitor_name(contract.id)
+    name = sol_name
     parent = "CadlNormsMonitorRegimesVersions" if regimes else "CadlNormsMonitorVersions"
     lines = [
         "// SPDX-License-Identifier: Apache-2.0",
         f"// Norms monitor of contract {sanitize_id(contract.id)} (Appendix F of the CADL",
         "// specification, norms 0.1) that follows the versions of a run (Appendix K, K.11):",
-        f"// versions {', '.join(names)}. Generated by `cadl codegen -t solidity --version ...`.",
-        "// Do not edit.",
+        f"// versions {', '.join(names)}. Generated by `cadl codegen -t solidity",
+        "// --per-instance --version ...`. Do not edit.",
         "// Compile with solc 0.8.24 to 0.8.37 and --optimize --optimize-runs 1 (without the",
-        "// optimizer the runtime code exceeds the limit of EIP-170); deploy and link the",
+        "// optimizer the runtime code exceeds the limit of EIP-170; more runs give larger",
+        "// code, and the size check of cadl codegen holds up to 200 runs); deploy and link the",
         "// libraries CadlNormsValues, CadlNormsEval, CadlNormsWindows, CadlNormsMulti,",
         "// CadlNormsItems, CadlNormsActs and CadlNormsVersions, in this order.",
         f"// Checked with solc {' and '.join(SOLC_CHECKED)}.",
         f"pragma solidity >={SOLC_CHECKED[0]} <={SOLC_CHECKED[1]};",
         "",
-        _versions_base(regimes),
+        _periods(_versions_base(regimes),
+                 any(nd.get("suspend_for") is not None for s in shifted for nd in s["norms"])),
         "",
         "// The model of the contract in every version: the constructor fills it.",
         f"contract {name} is {parent} {{",
@@ -1255,17 +1436,6 @@ def generate_norms_monitor_sol_versions(sos: SoSDefinition, contract: ContractDe
         "",
     ]
     text = "\n".join(lines)
-    estimate = dict(RUNTIME_ESTIMATE)
-    estimate["monitor"] += VERSIONS_RUNTIME + (REGIMES_VERSIONS_RUNTIME if regimes else 0)
-    estimate.update(VERSIONS_LIBRARIES)
-    big = {k: v for k, v in estimate.items() if v > RUNTIME_LIMIT}
-    if big:
-        raise NormsTargetUnsupported([
-            f"the runtime code of {', '.join(big)} is estimated above the limit of "
-            f"{RUNTIME_LIMIT} bytes of EIP-170"])
-    size = estimated_initcode(text)
-    if size > INITCODE_LIMIT:
-        raise NormsTargetUnsupported([
-            f"the monitor is too large: its creation code is estimated at {size} bytes, above "
-            f"the limit of {INITCODE_LIMIT} bytes of EIP-3860"])
+    if check:
+        check_limits(text, creation_gas_limit)
     return text

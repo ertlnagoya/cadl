@@ -320,6 +320,14 @@ def test_norms_check_follows_the_late_norms():
     check_models_of_late_norms()
 
 
+def test_norms_check_model_with_versions_is_the_same_on_every_build():
+    texts = []
+    for _ in range(2):
+        v1, v2 = _versions()
+        texts.append(build_model(v1, versions=[("v2", v2)], step="1s", horizon=6).prism_text())
+    assert texts[0] == texts[1]
+
+
 IR_MUTANTS = {
     "a late prohibition stays in force": (
         'elif nd.kind == "prohibition" and nd.deadline is not None and o.id in el:',

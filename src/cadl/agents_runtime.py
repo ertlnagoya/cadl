@@ -72,6 +72,7 @@ from typing import Any
 from . import agents as G
 from .ast_nodes import ActorRef, SoSDefinition
 from .norms_eval import (
+    _plain as _json_numbers,
     _END_LAST,
     UNKNOWN,
     NormsEvalError,
@@ -492,9 +493,10 @@ class _BoundaryTerm(_Term):
     def unbound_in_arguments(self) -> list[str]:
         """The free index variables in the arguments of a message event
         that the contract instance does not bind."""
-        if self.kind != "message" or not self.msg_args:
+        if self.kind != "message" or not (self.msg_args or self.msg_kwargs):
             return []
-        names = {v for a in self.msg_args for v in G.predicate_index_vars(a)}
+        names = {v for a in list(self.msg_args or []) + list((self.msg_kwargs or {}).values())
+                 for v in G.predicate_index_vars(a)}
         return sorted(names - set(self.ev.bindings))
 
     def matching_messages(self, k: int) -> list[dict]:
@@ -503,11 +505,12 @@ class _BoundaryTerm(_Term):
             return super().matching_messages(k)
         # Whether the arguments are those of the event is unknown: the
         # messages that match in sender, receiver and name occur, or none.
-        args, self.msg_args = self.msg_args, None
+        args, kwargs = self.msg_args, self.msg_kwargs
+        self.msg_args = self.msg_kwargs = None
         try:
             candidates = super().matching_messages(k)
         finally:
-            self.msg_args = args
+            self.msg_args, self.msg_kwargs = args, kwargs
         if candidates:
             self.ev.warn(
                 f"the index '{names[0]}' in the arguments of '{self.text}' is not bound: "
@@ -661,8 +664,9 @@ class _BoundaryEngine(_Engine):
     def _base_amend(self, n: int, name: Any) -> None:
         super()._amend(n, name)
 
-    def _set(self, norm, n: int, state: str, reason: str, log: bool = True) -> None:
-        t = self._clock(n)
+    def _set(self, norm, n: int, state: str, reason: str, log: bool = True,
+             at: Any = None) -> None:
+        t = self._clock(n) if at is None else at
         excused = False
         if state == "violated" and norm.d.kind == "prohibition":
             remaining = None
@@ -675,7 +679,7 @@ class _BoundaryEngine(_Engine):
             if norm.deadline is not None and norm.elapsed(t) > norm.deadline:
                 due = t - (norm.elapsed(t) - norm.deadline)
             excused = self.owner._blocked(self.inst, norm, self._at(due, n))
-        super()._set(norm, n, state, reason, log)
+        super()._set(norm, n, state, reason, log, at)
         if excused and norm.verdict == "violated":
             norm.verdict = "excused"
             norm.reason += "; excused: the contract denied or held the content (G.5)"
@@ -702,6 +706,11 @@ class _BoundaryEngine(_Engine):
             if not k["on"]:
                 continue
             if n > k["from"]:
+                # the period of a timed suspension ran out before this step
+                if k["suspended"] and k.get("resume_at") is not None and k["resume_at"] <= t:
+                    k["suspended"] = False
+                    k["since"] = k["resume_at"]
+                    k["resume_at"] = None
                 for e in self.timeline[self._mark:]:
                     power = self.by_id.get(e.get("norm")) if e["kind"] == "power" else None
                     eff = power.d.effects if power is not None else None
@@ -711,9 +720,13 @@ class _BoundaryEngine(_Engine):
                         k["suspended"] = True
                         if k["remaining"] is not None:
                             k["remaining"] -= t - k["since"]
+                        period = getattr(eff, "suspend_for_ms", None)
+                        k["resume_at"] = (None if period is None
+                                          else t + Fraction(period, 1000))
                     if nid in eff.resume and k["suspended"]:
                         k["suspended"] = False
                         k["since"] = t
+                        k["resume_at"] = None
                     if nid in eff.discharge:
                         k["on"] = False
                 if (k["on"] and not k["suspended"] and k["remaining"] is not None
@@ -832,13 +845,24 @@ class _BoundaryEngine(_Engine):
                        for f in dataclasses.fields(index) if f.name != "loc")
         return False
 
-    def in_force(self, nid: str):
-        """The in-force flag of G.5: True, False, or None for unknown."""
+    def clock_at(self, t: Any) -> Any:
+        """The clock on which deadlines are measured at time t of the trace,
+        t not earlier than the last observation."""
+        return t
+
+    def in_force(self, nid: str, t: Any = None):
+        """The in-force flag of G.5: True, False, or None for unknown. With
+        t, the time of the message: a permission whose deadline has passed
+        by then is not in force, even before the next observation ends it."""
         norm = self.by_id.get(nid)
         if norm is None:
             return False
         if norm.frozen:
             return None
+        if (t is not None and norm.d.kind == "permission" and norm.state == "active"
+                and norm.deadline is not None and self.obs
+                and norm.elapsed(self.clock_at(t)) > norm.deadline):
+            return False
         # Missing data: while the predicate that would bring a prohibition
         # into force, or end a permission, has no value, the enforcement
         # point cannot determine the flag. Nothing is latched: the state of
@@ -857,6 +881,10 @@ class _BoundaryEngine(_Engine):
             names = [q for t in open_ for q in self.missing(t, last)]
             self.pending[nid] = (key, text, list(dict.fromkeys(names)))
             return None
+        if norm.state == "active" and kind == "prohibition" and norm.limit is not None:
+            # limit: the prohibition applies to the message that would be
+            # an occurrence beyond the limit (G.5)
+            return norm.count >= norm.limit
         if norm.state == "active":
             return True
         if norm.d.kind == "prohibition" and norm.state == "violated":
@@ -882,6 +910,12 @@ class _BoundaryRegimeEngine(_BoundaryEngine, _RegimeEngine):
     def _clock(self, n: int) -> Any:
         return self.obs[n].c
 
+    def clock_at(self, t: Any) -> Any:
+        # The contract is in force when a message is decided; the clock has
+        # run since the last observation unless that one was not in force.
+        o = self.obs[-1]
+        return o.c if o.out else o.c + (t - o.t)
+
     def _at(self, x: Any, n: int) -> Any:
         return self._real(x, n)
 
@@ -898,6 +932,7 @@ class _BoundaryRegimeEngine(_BoundaryEngine, _RegimeEngine):
         self._amend_violated = []
         if n == 0:
             self._start()          # the instance starts and ends here
+        self._resume_due(n)
         if o.amend:
             self._amend(n, o.amend)
         self._check_state(n)
@@ -1483,7 +1518,8 @@ class AgentsRuntime:
         for e in created:
             if e["name"] in G.HOLD_EVENTS:
                 hold_id = None
-                if m is not None and e["performer"] is not None and m["args"] \
+                if m is not None and e["performer"] is not None \
+                        and isinstance(m["args"], list) and m["args"] \
                         and isinstance(m["args"][0], str):
                     hold_id = m["args"][0]          # the first argument (G.6)
                 self._events.append((e["name"], hold_id, e["performer"], inst.key))
@@ -1507,17 +1543,17 @@ class AgentsRuntime:
     def _norm(c: dict, nid: str) -> dict | None:
         return next((n for n in c["norms"] if n["id"] == nid), None)
 
-    def _original_in_force(self, inst: _Instance, norm: dict) -> bool:
-        return True if norm["static"] else inst.engine.in_force(norm["id"]) is True
+    def _original_in_force(self, inst: _Instance, norm: dict, t: Any = None) -> bool:
+        return True if norm["static"] else inst.engine.in_force(norm["id"], t) is True
 
-    def _valid(self, inst: _Instance, c: dict, d: _Derived) -> bool:
+    def _valid(self, inst: _Instance, c: dict, d: _Derived, t: Any = None) -> bool:
         """G.7: the original is in force, the derived instance is active,
         the chain has at most `max_depth` links, and every actor after the
         first matches a reference in `to:`."""
         norm, deleg = self._norm(c, d.norm), c["delegations"].get(d.norm)
         if norm is None or deleg is None or d.state != "active":
             return False
-        if not self._original_in_force(inst, norm):
+        if not self._original_in_force(inst, norm, t):
             return False
         if len(d.chain) - 1 > deleg["max_depth"]:
             return False
@@ -1554,9 +1590,9 @@ class AgentsRuntime:
         label = f"{c['id']}.{nid}"
         chain = None
         if G.ref_match(self.policy, norm["bearer"], sender, inst.bindings) is True:
-            if self._original_in_force(inst, norm):
+            if self._original_in_force(inst, norm, t):
                 chain = [x]
-        elif x in active and self._valid(inst, c, active[x]):
+        elif x in active and self._valid(inst, c, active[x], t):
             chain = active[x].chain
         if chain is None:
             reason = "no_authority"                                 # condition 1
@@ -1603,7 +1639,7 @@ class AgentsRuntime:
                 in_force = {}
                 inst.engine.pending.clear()
                 for nid in c["non_static"]:
-                    flag = inst.engine.in_force(nid)
+                    flag = inst.engine.in_force(nid, t)
                     if flag is not None:           # a missing entry is unknown
                         in_force[nid] = flag
                 for nid, (key, text, names) in inst.engine.pending.items():
@@ -1626,11 +1662,14 @@ class AgentsRuntime:
                         self.warnings.append(warning)
                 derived = [{"norm": d.norm, "holder": d.holder, "chain": list(d.chain)}
                            for nid in c["delegations"]
-                           for d in inst.derived.get(nid, []) if self._valid(inst, c, d)]
+                           for d in inst.derived.get(nid, []) if self._valid(inst, c, d, t)]
                 instances.append({"contract": c["id"], "instance": inst.name,
                                   "bindings": dict(inst.bindings),
                                   "in_force": in_force, "derived": derived})
-        inp = {"message": self._head(m), "now": self._time(t), "instances": instances}
+        head = self._head(m)
+        if head is not None:
+            head["args"] = _json_numbers(m.get("args", []))   # compared at the boundary (G.4)
+        inp = {"message": head, "now": self._time(t), "instances": instances}
         if "regimes" in self.policy:
             inp["regime"] = self.regime        # A.7.1; G.5 reads it (agents-decide)
         return inp
