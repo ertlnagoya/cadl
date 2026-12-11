@@ -2,7 +2,7 @@
 file with regime bindings on an EVM, for tests/test_regime_runtime.py.
 
 This script does not import cadl: it runs in the Python of
-CADL_EVM_PYTHON (eth-tester[py-evm]), as tests/norms_evm_driver.py does.
+CADL_EVM_PYTHON (eth-tester[py-evm]), as cadl/norms_evm_driver.py does.
 
     python regime_evm_driver.py JOB.json OUT.json
 

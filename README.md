@@ -180,6 +180,10 @@ cadl norms-eval examples/norms_robot_delivery.cadl --trace examples/traces/norms
 cadl codegen examples/norms_robot_delivery.cadl -o /tmp/gen/robot_delivery_norms
 (cd /tmp/gen && python -m robot_delivery_norms.norms_monitor "$OLDPWD/examples/traces/norms_robot_delivery_a_fulfilled.jsonl" --format text)
 
+# The monitors that codegen generates (python, opa, solidity) on the same traces,
+# compared with norms-eval after every observation (opa and solidity need their tools)
+cadl norms-replay examples/norms_robot_delivery.cadl --trace examples/traces/norms_robot_delivery_c_violated.jsonl
+
 # What an amendment from one version to the next does to the norms
 cadl norms-diff examples/norms_amendment_v1.cadl examples/norms_amendment_v2.cadl
 
@@ -829,6 +833,24 @@ The input is `{"state": S, "observation": O}` (`S` null or absent for the first 
 
 The tests (`tests/test_norms_monitor_targets.py`) run the Rego with `opa eval` and the Solidity on an EVM (eth-tester with py-evm, in a separate Python named by `CADL_EVM_PYTHON`; solc from `CADL_SOLC`, the PATH or `~/.solcx`) and skip what is not installed. They compare the state and verdict of every norm, the items, the violations, the institutional events and the unauthorised acts after every observation of the example traces, of the traces of `tests/test_norms_eval.py` (OPA) and of random traces; `CADL_NORMS_TARGET_TRACES` sets the number of random traces, and `CADL_NORMS_EVM_CASES` the number of traces of `tests/test_norms_eval.py` run on the EVM (all by default). The CI job for Python 3.12 builds the EVM venv (eth-tester and py-evm) and gets solc 0.8.24 with py-solc-x, so the EVM tests run there with 40 of those traces; the versions of the EVM venv are pinned by `tests/evm-constraints.txt`, and `CADL_REQUIRE_EVM=1` (set in CI) makes a missing EVM a failure instead of a skip; cadl itself does not depend on them. They also check that strings of the file that would end a string literal or a comment stay data. `scripts/norms_monitor_mutations.py` runs mutants of the temporal parts of the Solidity monitor against the traces of its temporal contents and reports those that give the same verdicts as `cadl norms-eval` (none, for its 31 mutants).
 
+### Replaying Traces Through the Generated Monitors
+
+`cadl norms-replay FILE --trace T [--trace T ...]` generates the norms monitor of one contract (`--contract`) for the targets python, opa and solidity, runs each on every trace and compares what it reports with the engine of `cadl norms-eval`. The Python monitor (`norms_monitor.py`) runs from its own command line and is compared on the verdicts at the end. The Rego monitor runs with `opa eval` (a driver policy chains the steps) and the Solidity monitor is compiled with solc and run on an EVM (py-evm through eth-tester, in a separate Python) in the form `cadl codegen` generates by default (the shared model: the data contracts, the implementation and the factory are deployed, and each trace runs on a clone); both are compared after every observation on the state and verdict of every norm, the `assume:` and `guarantee:` items, the violations, the institutional events, the unauthorised acts, the powers exercised, the changes and the next deadline, and on what the finish reports. A contract with `regimes:` gets the monitor that follows the regime, and the traces may name regimes.
+
+With `--version OTHER` (repeatable; amendment 0.1, Appendix K, K.11) the monitors are generated as `cadl codegen --version` generates them and norms-eval applies the versions of the run. An observation names the version in force with the key `version`. The Rego and Solidity monitors do not know the effective times: their caller names the version. With `--period`, `--origin` or `--epoch`, as for norms-eval, norms-replay is that caller: it adds `version` at the observations where the effective times change the version in force, and the Python monitor and norms-eval take the time base themselves. The reports after every observation are compared with the engine of norms-eval run with the versions; for versions with `regimes:`, with the Python monitor run with the other versions (`--run-version`). A monitor that leaves out `assume:` or `guarantee:` items is not run with versions.
+
+For each trace and target the result is `same`, `different` (with the first observation whose report differs, and what norms-eval and the monitor report there) or `refused`: the trace has what the monitor does not take (a list or an object as a value; for solidity a number with more than six decimals, such as a time in microseconds and below). A monitor that refuses at run time an observation that norms-eval reads counts as `different`. A trace that norms-eval refuses is reported and not replayed.
+
+The tools: `--opa` (default: `opa` on PATH), `--solc` (default: `CADL_SOLC`, `solc` on PATH or the newest 0.8 in `~/.solcx`) and `--evm-python`, a Python that has `eth-tester[py-evm]` (default: `CADL_EVM_PYTHON`; `python -m venv venv-evm && venv-evm/bin/pip install -c tests/evm-constraints.txt "eth-tester[py-evm]" py-evm`). Without `--target` the targets whose tool is missing are left out with a warning; a target named with `--target` that cannot run is an error. `--keep DIR` keeps the generated monitors and the inputs of the runs. Exit status: 0 when no monitor that ran differs, 1 when one differs, 2 on a usage error.
+
+```bash
+cadl norms-replay examples/norms_robot_delivery.cadl \
+  --trace examples/traces/norms_robot_delivery_a_fulfilled.jsonl \
+  --trace examples/traces/norms_robot_delivery_c_violated.jsonl --evm-python venv-evm/bin/python
+cadl norms-replay examples/amendment_norms_v1.cadl --version examples/amendment_norms_v2.cadl \
+  --period 3600s --trace examples/traces/amendment_norms_v1_a_switch.jsonl
+```
+
 ### Grounding of the Institutional Parameters (grounding 0.1)
 
 The grounding extension (Appendix J of the specification) relates the declared `alpha`, `beta` and `lambda` of a contract to its norms. A file declares `grounding: 0.1` together with `norms: 0.1`, which it requires, and may then use four keys:
@@ -1227,6 +1249,8 @@ src/cadl/
   unparse.py           Expression AST back to CADL source text
   norms_eval.py        Verdicts of the norms extension on a recorded trace
   norms_check.py       Design-time checking of norms: translation to PRISM, questions, witnesses
+  norms_replay.py      The generated norms monitors (python, opa, solidity) on traces, against norms-eval
+  norms_evm_driver.py  Runs the Solidity monitor on an EVM (separate Python, no cadl)
   agents_runtime.py    Runtime of the agent governance extension: decisions, holds, delegations and audit records on a trace, offline or one line at a time
   audit_log.py         Hash chain of the audit log (SHA-256 or HMAC-SHA256) and its verification (`cadl audit-verify`)
   assurance.py         Assurance case in GSN from the results of the tools (`cadl assurance-gsn`)
@@ -1318,8 +1342,8 @@ tests/
   test_norms_monitor.py  Generated norms monitor against `cadl norms-eval` (examples, recorded and random traces)
   norms_monitor_cases.py pytest plugin that records the cases of test_norms_eval.py for it
   test_norms_monitor_targets.py  Norms monitors of the OPA and Solidity targets against `cadl norms-eval`
-  norms_targets_support.py       Its reference, OPA driver and EVM conversion
-  norms_evm_driver.py            Runs the Solidity monitor on an EVM (separate Python, no cadl)
+  norms_targets_support.py       The references of cadl/norms_replay.py, by name
+  test_norms_replay.py           `cadl norms-replay`
   conftest.py                    The cases of test_norms_eval.py, recorded once per session
   test_name_resolution.py Actor vs state-variable resolution in generated code
   test_method_dispatch.py Verification method dispatch tests

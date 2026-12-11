@@ -579,6 +579,47 @@ def main(argv: list[str] | None = None) -> int:
                            help="Output format (default: text)")
     _add_version_options(norms_cmd, "the run")
 
+    # norms-replay command
+    nrep_cmd = subparsers.add_parser("norms-replay",
+        help="Run the norms monitors that codegen generates (python, opa, solidity) on "
+             "recorded traces and compare them with norms-eval (Appendix F, F.5)",
+        description="Generate the norms monitor of one contract for each target, run it on "
+                    "each trace and compare what it reports with the engine of norms-eval: "
+                    "the Python monitor from its own command line (the verdicts at the end), "
+                    "the Rego monitor with opa eval and the Solidity monitor on an EVM "
+                    "(py-evm in a separate Python) after every observation. A target whose "
+                    "tool is missing is not run. With --version the monitors are generated "
+                    "as codegen --version generates them; an observation names the version "
+                    "in force with the key \"version\", or, with --period or --epoch, "
+                    "norms-replay names it for the opa and solidity monitors where the "
+                    "effective times change it (K.11).",
+        epilog="Exit status: 0 when every monitor that ran reports what norms-eval reports "
+               "(a refused trace does not fail), 1 when one differs, 2 on a usage error or "
+               "when a target named with --target cannot run.")
+    nrep_cmd.add_argument("file", type=Path, help="CADL file that declares norms: 0.1")
+    nrep_cmd.add_argument("--trace", type=Path, action="append", required=True,
+                          help="Timed trace of one contract instance (JSON Lines); may be "
+                               "repeated")
+    nrep_cmd.add_argument("--contract", default=None, metavar="ID",
+                          help="Contract (default: the only one with norms)")
+    _add_version_options(nrep_cmd, "the file")
+    nrep_cmd.add_argument("--target", "-t", action="append", choices=["python", "opa", "solidity"],
+                          default=None,
+                          help="Target to run; may be repeated (default: all three, each "
+                               "only where its tool is found)")
+    nrep_cmd.add_argument("--opa", default=None, metavar="PATH",
+                          help="The opa binary (default: opa on PATH)")
+    nrep_cmd.add_argument("--solc", default=None, metavar="PATH",
+                          help="solc 0.8 (default: CADL_SOLC, solc on PATH or the newest "
+                               "0.8 in ~/.solcx)")
+    nrep_cmd.add_argument("--evm-python", default=None, metavar="PATH",
+                          help="A Python that has eth-tester[py-evm] (default: "
+                               "CADL_EVM_PYTHON)")
+    nrep_cmd.add_argument("--keep", default=None, metavar="DIR",
+                          help="Keep the generated monitors and the inputs of the runs in DIR")
+    nrep_cmd.add_argument("--format", choices=["text", "json"], default="text",
+                          help="Output format (default: text)")
+
     # metrics-eval command (amendment extension, Appendix K, K.11)
     meval_cmd = subparsers.add_parser("metrics-eval",
         help="Judge measured values of metrics against their targets and schedules "
@@ -859,6 +900,8 @@ def main(argv: list[str] | None = None) -> int:
         return cli_regime(args)
     elif args.command == "norms-eval":
         return _cmd_norms_eval(args)
+    elif args.command == "norms-replay":
+        return _cmd_norms_replay(args)
     elif args.command == "metrics-eval":
         return _cmd_metrics_eval(args)
     elif args.command == "norms-check":
@@ -1600,6 +1643,33 @@ def _cmd_norms_eval(args: argparse.Namespace) -> int:
         print(format_text_versions(result, format_text(result)))
     for note in notes:
         print(f"Warning: {note}", file=sys.stderr)
+    return 0 if result["ok"] else 1
+
+
+def _cmd_norms_replay(args: argparse.Namespace) -> int:
+    """Exit status: 0 when no monitor that ran differs from norms-eval, 1
+    otherwise, 2 on a usage error or when a target named with --target
+    cannot run."""
+    from .norms_eval import NormsEvalError
+    from .norms_replay import ReplayError, format_text, replay_files
+
+    try:
+        result = replay_files(args.file, args.trace, args.contract, args.target, args.opa,
+                              args.solc, args.evm_python, args.keep, args.version_files,
+                              _time_base(args))
+    except (NormsEvalError, ReplayError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
+    if args.format == "json":
+        import json
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        print(format_text(result))
+    missing = [t for t, i in result["targets"].items() if not i["ran"]]
+    for t in missing:
+        print(f"Warning: {t} was not run: {result['targets'][t]['reason']}", file=sys.stderr)
+    if args.target and missing:
+        return 2
     return 0 if result["ok"] else 1
 
 
