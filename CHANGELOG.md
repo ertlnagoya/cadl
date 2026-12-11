@@ -6,6 +6,28 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `cadl codegen -t opa|solidity` with `--version`: a contract that a
+  later version adds got a norms monitor only when FILE was the first
+  version. With a later version as FILE, the targets warned that the
+  earlier version has no such contract and wrote no monitor. The
+  monitors are now the same whichever version is FILE. The monitor of
+  an added contract also takes the shared model and the split of
+  `--split-norms`, like the other monitors; it used to be always the
+  per-instance form.
+- `cadl norms-check`: quantities with `--domain` that a group of
+  predicates reads only as operands of one sum compared with number
+  literals now count as one factor of the valuations: a valuation for
+  each class of the sum against the literals, and one for each value of
+  each quantity that is not a number. Before, the product of their
+  integers was built, and five weights with their own domains (the
+  IW3IP hands-on prototype, `TIER_DECISION`) were refused even at
+  `--max-states 1000000`. They now take about 20 s. The vectors are
+  those of the elimination.
+
+## [0.3.56] — 2026-12-11
+
 ### Added
 
 - `cadl norms-replay FILE --trace T ...`: generates the norms monitor of
@@ -137,6 +159,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
   at the observation that activates it, so it is never judged.
 - `cadl codegen -t agent-cedar` warns about each norm that the Cedar
   policies do not cover (a trigger, an `until:`, a non-static content).
+- Purpose extension (Appendix M, M.9): a record of a violation has the
+  keys `serves` and `basis` of the norm, as `cadl sim-ir` gives them, in
+  `cadl norms-eval` (also in `norms[]` and in the text report), in the
+  Python monitor (`violations`, and the changes of a norm that
+  `observe()` returns) and in the Rego monitor (`violations`). They come
+  from the version that defines the norm, so an instance that switches
+  to a version whose norm rests on a re-enacted section reports the new
+  section. Without `purpose: 0.1` the records are as before. The event
+  `Violation` of the Solidity monitor is unchanged.
 
 ### Changed
 
@@ -180,6 +211,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 - Code generation rejected an apostrophe in the `role:` of an actor
   ("Director's office"); it is now accepted there and written as a
   JSON string.
+- The reason why the Rego and Solidity targets generate no norms monitor
+  for a version that may replace another read "takes effect at at
+  2026-07-01" for a date; the messages of `cadl metrics-eval` about a
+  schedule entry read "from at 2026-07-01" and "at at 2026-07-01". They
+  now write the date once, and `period 2` or `version 2` for the other
+  forms.
 
 ## [0.3.55] — 2026-12-09
 
