@@ -2992,3 +2992,68 @@ def test_a_sum_is_settled_by_an_operand_that_is_not_a_number(monkeypatch):
         vectors(3)
     monkeypatch.setattr(_Elimination, "EARLY", True)
     assert vectors(5) == got
+
+
+def test_a_sum_of_quantities_with_domains_is_one_factor(monkeypatch):
+    """Quantities with --domain read only through one sum compared with
+    literals are one factor of the valuations: a valuation for each class
+    of the sum and for each value of each one that is not a number. The
+    vectors are those of the elimination, and five weights, each with its
+    own domain, are translated at the default limit (the original command
+    of the IW3IP hands-on prototype, TIER_DECISION)."""
+    from cadl.norms_check import Environment
+
+    def vectors(n, domains, **kw):
+        m = build_model(make_sos(_weights(n)), domains=["X.t=0..3"] + domains, **kw)
+        return [sorted(v for v, _vals in c[1]) for c in m.trs[0].components]
+
+    three = ["X.w0=0..30", "X.w1=-5..25", "X.w2=0..40"]
+    got = vectors(3, three)
+    with monkeypatch.context() as mp:
+        mp.setattr(Environment, "_summed_valuations", lambda self, ids, keys: None)
+        assert vectors(3, three, max_states=1000000) == got
+    # the classes of the sum are those of the sum without domains
+    assert got == vectors(2, [])
+    five = ["X.w0=5..35", "X.w1=5..25", "X.w2=0..15", "X.w3=0..15", "X.w4=-10..10"]
+    assert vectors(5, five) == got
+
+
+def test_a_sum_with_a_narrow_domain_keeps_its_classes(monkeypatch):
+    """A sum whose domains cannot reach a literal has fewer classes; the
+    vectors are still those of the elimination."""
+    from cadl.norms_check import Environment
+
+    def vectors(**kw):
+        m = build_model(make_sos(_weights(3)),
+                        domains=["X.t=0..3", "X.w0=0..20", "X.w1=0..20", "X.w2=10..25"], **kw)
+        return [sorted(v for v, _vals in c[1]) for c in m.trs[0].components]
+
+    got = vectors()
+    with monkeypatch.context() as mp:
+        mp.setattr(Environment, "_summed_valuations", lambda self, ids, keys: None)
+        assert vectors(max_states=1000000) == got
+
+
+def test_a_quantity_read_outside_its_sum_is_not_summed(monkeypatch):
+    """A quantity that is also read alone, or in another sum, is left to the
+    elimination."""
+    from cadl.norms_check import Environment
+    seen = []
+    real = Environment._sum_groups
+
+    def spy(self, ids, keys):
+        out = real(self, ids, keys)
+        seen.append(out)
+        return out
+
+    monkeypatch.setattr(Environment, "_sum_groups", spy)
+    body = _weights(3).replace('X.w0 + X.w1 + X.w2 >= 50"', 'X.w0 + X.w1 + X.w2 >= 50 AND X.w0 > 3"')
+    assert "X.w0 > 3" in body
+    build_model(make_sos(body), domains=["X.t=0..3", "X.w0=0..20", "X.w1=0..20", "X.w2=0..20"],
+                max_states=1000000)
+    assert seen and all(out == [] for out in seen)
+    seen.clear()
+    body = _weights(3).replace('X.w0 + X.w1 + X.w2 >= 50"', 'X.w0 + X.w1 >= 50"')
+    build_model(make_sos(body), domains=["X.t=0..3", "X.w0=0..20", "X.w1=0..20", "X.w2=0..20"],
+                max_states=1000000)
+    assert seen and all(out == [] for out in seen)

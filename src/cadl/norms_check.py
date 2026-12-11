@@ -2554,6 +2554,168 @@ class Environment:
                 f"the horizon is {self.horizon} observations; norms-check 0.1 refuses more than "
                 f"{MAX_HORIZON} (use a coarser --step or a smaller --horizon)")
 
+    # --- sums of quantities with a domain (F.12) --------------------------------
+    #
+    # Quantities with --domain that occur only as operands of one sum, the
+    # same set of them in every sum, each sum compared with a number
+    # literal: the predicates read them only through the value of the sum,
+    # which has no value as soon as one of them is not a number (F.5). Such
+    # a set is one factor of the valuations: one valuation of its
+    # quantities for each class of the sum against the literals, and one
+    # for each value of each quantity that is not a number, so that the
+    # product of their integers is not built.
+
+    _CMP = ("<", "<=", ">", ">=", "==", "!=")
+
+    @staticmethod
+    def _literal_number(e: Any) -> Fraction | None:
+        if isinstance(e, UnaryOp) and e.op == "-":
+            v = Environment._literal_number(e.operand)
+            return None if v is None else -v
+        if isinstance(e, IntLiteral):
+            return Fraction(e.value)
+        if isinstance(e, FloatLiteral):
+            from .norms_eval import _literal_number
+            return exact_value(_literal_number(e))
+        return None
+
+    def _sum_chain(self, e: Any, owner: Any) -> tuple | None:
+        """(quantity keys, constant) of a sum of members and number
+        literals, or None."""
+        keys: list = []
+        const = Fraction(0)
+        stack = [e]
+        while stack:
+            x = stack.pop()
+            if isinstance(x, BinaryOp) and x.op == "+":
+                stack += [x.left, x.right]
+                continue
+            c = self._literal_number(x)
+            if c is not None:
+                const += c
+                continue
+            if not isinstance(x, MemberAccess):
+                return None
+            try:
+                ks = owner._member_keys(x, {})
+            except _Refuse:
+                return None
+            if len(ks) != 1:
+                return None
+            keys += ks
+        return keys, const
+
+    def _sum_groups(self, ids: list, keys: list) -> list:
+        """The sets of quantities of a component read only through a sum
+        (see above), each with its valuations: [(keys, [valuation])]."""
+        from .ast_nodes import Comprehension, QuantifiedExpr
+        chains: dict = {}           # key -> the sets of the sums it is in
+        cuts: dict = {}             # set of a sum -> [(constant, literal)]
+        other: set = set()          # keys read otherwise
+
+        def walk(e: Any, owner: Any, read: set) -> bool:
+            # False: the predicate has a form that this does not follow
+            if isinstance(e, (QuantifiedExpr, Comprehension, FunctionCall)):
+                return False
+            if isinstance(e, BinaryOp):
+                if e.op in self._CMP:
+                    for side, lit in ((e.left, e.right), (e.right, e.left)):
+                        n = self._literal_number(lit)
+                        if n is None or not (isinstance(side, BinaryOp) and side.op == "+"):
+                            continue
+                        got = self._sum_chain(side, owner)
+                        if got is None:
+                            break
+                        ks, const = got
+                        group = frozenset(ks)
+                        if len(group) < 2 or len(group) != len(ks):
+                            break
+                        for k in ks:
+                            chains.setdefault(k, set()).add(group)
+                        cuts.setdefault(group, []).append((const, n))
+                        read.update(ks)
+                        return True
+                return walk(e.left, owner, read) and walk(e.right, owner, read)
+            if isinstance(e, UnaryOp):
+                return walk(e.operand, owner, read)
+            if isinstance(e, MemberAccess):
+                try:
+                    ks = owner._member_keys(e, {})
+                except _Refuse:
+                    return False
+                other.update(ks)
+                read.update(ks)
+                return True
+            return isinstance(e, (IntLiteral, FloatLiteral, BoolLiteral, StringLiteral))
+
+        for i in ids:
+            p = self.preds[i]
+            read: set = set()
+            # the keys found must be those the translation found
+            if not walk(p.expr, p.owner, read) or read != set(p.keys):
+                return []
+        out = []
+        for group in {g for gs in chains.values() for g in gs}:
+            if any(k in other or chains[k] != {group} or k not in keys
+                   or self.quantities[k].domain is None for k in group):
+                continue
+            out.append(self._sum_valuations(sorted(group), cuts[group]))
+        return out
+
+    def _sum_valuations(self, group: list, cuts: list) -> tuple:
+        doms = [self.quantities[k].domain for k in group]
+        lo = sum(d[0] for d in doms)
+        hi = sum(d[1] for d in doms)
+
+        def witness(s: int) -> dict:
+            # the integers of the domains add up to every integer of lo..hi
+            vals, rest = {}, s - lo
+            for k, (a, b) in zip(group, doms):
+                take = min(rest, b - a)
+                vals[k] = a + take
+                rest -= take
+            return vals
+
+        candidates = {lo, hi}
+        for const, lit in cuts:
+            t = lit - const
+            candidates.update((math.floor(t) - 1, math.floor(t), math.ceil(t), math.ceil(t) + 1))
+        out, sigs = [], set()
+        for s in sorted(c for c in candidates if lo <= c <= hi):
+            sig = tuple((s + const > lit) - (s + const < lit) for const, lit in cuts)
+            if sig not in sigs:
+                sigs.add(sig)
+                out.append(witness(s))
+        base = witness(lo)
+        for k in group:
+            for v in self.quantities[k].reps:
+                if not _is_number(v):
+                    out.append(dict(base, **{k: v}))
+        return group, out
+
+    def _summed_valuations(self, ids: list, keys: list) -> list | None:
+        """The vectors of a component whose sums of quantities with a domain
+        (see above) bring its valuations within the limit; else None."""
+        summed = self._sum_groups(ids, keys)
+        if not summed:
+            return None
+        inside = {k for g, _ in summed for k in g}
+        factors = ([[{k: v} for v in self.quantities[k].reps] for k in keys if k not in inside]
+                   + [vs for _, vs in summed])
+        if math.prod(len(f) for f in factors) > MAX_VALUATIONS:
+            return None
+        seen: dict = {}
+        for count_, combo in enumerate(itertools.product(*factors)):
+            if count_ % 512 == 0:
+                _generation_time()
+            vals: dict = {}
+            for part in combo:
+                vals.update(part)
+            vec = tuple(self._value(i, vals) for i in ids)
+            if vec not in seen:
+                seen[vec] = vals
+        return list(seen.items())
+
     # --- the choices of the environment -----------------------------------------
 
     def _choices(self) -> None:
@@ -2671,6 +2833,11 @@ class Environment:
             size = 1
             for k in keys:
                 size *= len(self.quantities[k].reps)
+            if size > MAX_VALUATIONS and not many:
+                found = self._summed_valuations(ids, keys)
+                if found is not None:
+                    self.components.append((ids, found))
+                    continue
             if size > MAX_VALUATIONS or many:
                 # the valuations of the groups of quantities compared with
                 # each other, by types and patterns (F.12)
